@@ -25,6 +25,7 @@ SOURCE_TYPES: frozenset[str] = frozenset(
         "tag",
         "year",
         "actor",
+        "collection",
         "general",
         "complex",
         "imdb_list",

@@ -398,3 +398,39 @@ def test_create_group_symlinks_keeps_file_symlink_for_flat_movie_directory(tmp_p
     assert links_created == 1
     assert (group_dir / "MovieA.mkv").is_symlink()
     assert str((group_dir / "MovieA.mkv").readlink()) == str(flat_dir / "MovieA.mkv")
+
+
+def test_fetch_items_for_collection_group_preserves_boxset_order():
+    boxsets = [
+        {"Id": "bs-mcu", "Name": "Marvel Cinematic Universe (Chronologisch)"},
+    ]
+    mcu_items = [
+        {"Id": "m1", "Name": "Captain America", "Type": "Movie", "Path": "/m/cap.mkv"},
+        {"Id": "m2", "Name": "Captain Marvel", "Type": "Movie", "Path": "/m/cm.mkv"},
+    ]
+
+    with (
+        patch.object(sync, "fetch_jellyfin_items", return_value=boxsets),
+        patch.object(sync, "_resolve_watch_state_user_id", return_value="u-1"),
+        patch.object(sync, "fetch_all_jellyfin_items", return_value=mcu_items),
+    ):
+        items, err, code = sync._fetch_items_for_collection_group(
+            "Filmreihen/MCU (Chronologisch)",
+            "Marvel Cinematic Universe (Chronologisch)",
+            "collection_order",
+            "http://jf",
+            "api-key",
+        )
+
+    assert err is None
+    assert code == 200
+    assert [i["Name"] for i in items] == ["Captain America", "Captain Marvel"]
+
+
+def test_match_year_supports_decade_range():
+    assert sync._year_value_needs_local_match("year", "1980-1989") is True
+    assert sync._match_year(1985, "1980-1989") is True
+    assert sync._match_year(1980, "1980-1989") is True
+    assert sync._match_year(1989, "1980-1989") is True
+    assert sync._match_year(1979, "1980-1989") is False
+    assert sync._match_year(1990, "1980-1989") is False
