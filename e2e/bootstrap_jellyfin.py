@@ -181,18 +181,25 @@ def _wait_for_scan_and_mark_watched(
         )
         raise TimeoutError(msg)
 
-    # Also wait for Jellyfin's GenresPostScanTask to populate /Genres
-    genres_deadline = time.monotonic() + 30
-    while time.monotonic() < genres_deadline:
+    # Also wait for Jellyfin's GenresPostScanTask & StudiosPostScanTask to finish
+    post_scan_deadline = time.monotonic() + 45
+    while time.monotonic() < post_scan_deadline:
         g_resp = requests.get(
             f"{base_url}/Genres",
             headers=headers,
             params={"StartIndex": 0, "Limit": 50},
             timeout=15,
         )
-        if g_resp.status_code == 200:
+        s_resp = requests.get(
+            f"{base_url}/Studios",
+            headers=headers,
+            params={"StartIndex": 0, "Limit": 50},
+            timeout=15,
+        )
+        if g_resp.status_code == 200 and s_resp.status_code == 200:
             genre_names = [g.get("Name") for g in g_resp.json().get("Items", [])]
-            if "Action" in genre_names:
+            studio_names = [s.get("Name") for s in s_resp.json().get("Items", [])]
+            if "Action" in genre_names and studio_names:
                 break
         time.sleep(1)
 
