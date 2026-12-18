@@ -2939,10 +2939,11 @@ def _fetch_items_for_collection_group(
         query_params["SortBy"] = sort_by
         query_params["SortOrder"] = sort_dir
 
-    if watch_state in ("watched", "unwatched"):
-        user_id = _resolve_watch_state_user_id(url, api_key)
-        if user_id:
-            query_params["UserId"] = user_id
+    # Jellyfin 12.x requires UserId to list children of a BoxSet via ParentId.
+    user_id = _resolve_watch_state_user_id(url, api_key)
+    if user_id:
+        query_params["UserId"] = user_id
+        if watch_state in ("watched", "unwatched"):
             query_params["IsPlayed" if watch_state == "watched" else "IsUnplayed"] = (
                 "true"
             )

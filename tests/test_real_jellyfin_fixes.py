@@ -411,6 +411,7 @@ def test_fetch_items_for_collection_group_preserves_boxset_order():
 
     with (
         patch.object(sync, "fetch_jellyfin_items", return_value=boxsets),
+        patch.object(sync, "_resolve_watch_state_user_id", return_value="u-1"),
         patch.object(sync, "fetch_all_jellyfin_items", return_value=mcu_items),
     ):
         items, err, code = sync._fetch_items_for_collection_group(
