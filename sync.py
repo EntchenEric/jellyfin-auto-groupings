@@ -2867,6 +2867,90 @@ def _group_display_name(group: dict[str, Any]) -> str | None:
     return raw_name.strip()
 
 
+def _fetch_items_for_collection_group(
+    group_name: str,
+    collection_name: str,
+    sort_order: str,
+    url: str,
+    api_key: str,
+    watch_state: str = "",
+    item_type: str = "",
+) -> tuple[list[dict[str, Any]], str | None, int]:
+    """Fetch items belonging to an existing Jellyfin Collection (BoxSet).
+
+    Preserves the BoxSet's own display/chronological order unless *sort_order*
+    maps to an explicit Jellyfin sort field in :data:`SORT_MAP`.
+    """
+    wanted = collection_name.strip()
+    if not wanted:
+        return [], "Collection name is required", 400
+
+    try:
+        boxsets, _ = fetch_jellyfin_items(
+            url,
+            api_key,
+            {
+                "Recursive": RECURSIVE_TRUE,
+                "IncludeItemTypes": "BoxSet",
+                "SearchTerm": wanted,
+                "Limit": "100",
+            },
+            timeout=_FULL_LIBRARY_TIMEOUT,
+        )
+    except (RuntimeError, OSError, ValueError) as exc:
+        logger.exception("Error looking up BoxSet %r for %r", wanted, group_name)
+        return [], f"Jellyfin connection error: {exc!s}", 500
+
+    boxset_id: str | None = None
+    wanted_lower = wanted.lower()
+    for bs in boxsets:
+        if (
+            isinstance(bs, dict)
+            and isinstance(bs.get("Name"), str)
+            and bs["Name"].strip().lower() == wanted_lower
+        ):
+            boxset_id = str(bs.get("Id") or "")
+            break
+
+    if not boxset_id:
+        logger.warning("Jellyfin BoxSet %r not found for group %r", wanted, group_name)
+        return [], f"Collection '{wanted}' not found in Jellyfin", 404
+
+    query_params: dict[str, str] = {
+        "ParentId": boxset_id,
+        "Recursive": "false",
+        "Fields": _FULL_LIBRARY_FIELDS,
+        "IncludeItemTypes": ITEM_TYPE_FILTERS.get(item_type, DEFAULT_ITEM_TYPES),
+    }
+    if sort_order and sort_order in SORT_MAP:
+        sort_by, sort_dir = SORT_MAP[sort_order]
+        query_params["SortBy"] = sort_by
+        query_params["SortOrder"] = sort_dir
+
+    if watch_state in ("watched", "unwatched"):
+        user_id = _resolve_watch_state_user_id(url, api_key)
+        if user_id:
+            query_params["UserId"] = user_id
+            query_params["IsPlayed" if watch_state == "watched" else "IsUnplayed"] = (
+                "true"
+            )
+
+    try:
+        items = fetch_all_jellyfin_items(
+            url,
+            api_key,
+            query_params,
+            limit=_FULL_LIBRARY_PAGE_SIZE,
+            timeout=_FULL_LIBRARY_TIMEOUT,
+            _fetch_page=fetch_jellyfin_items,
+        )
+    except (RuntimeError, OSError, ValueError) as exc:
+        logger.exception("Error fetching BoxSet %r items for %r", wanted, group_name)
+        return [], f"Jellyfin connection error: {exc!s}", 500
+
+    return _filter_by_item_type(items, item_type), None, 200
+
+
 def _resolve_group_source(
     group: dict[str, Any],
     group_name: str,
@@ -2910,6 +2994,16 @@ def _resolve_group_source(
         item_type = ""
     item_type = item_type.strip().lower()
 
+    if source_type == "collection":
+        return _fetch_items_for_collection_group(
+            group_name,
+            source_value or "",
+            sort_order,
+            url,
+            api_key,
+            watch_state,
+            item_type,
+        )
     if source_type in _LIST_SOURCE_TYPES:
         items, error, code = _dispatch_list_source(
             source_type,

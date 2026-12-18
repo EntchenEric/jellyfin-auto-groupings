@@ -24,6 +24,7 @@ export const sourceOptions = {
         { value: 'studio', label: 'Studio' },
         { value: 'tag', label: 'Jellyfin Tag' },
         { value: 'year', label: 'Release Year' },
+        { value: 'collection', label: 'Jellyfin Collection (BoxSet)' },
         { value: 'complex', label: 'Complex Rule-set (Mixed)' },
         { value: 'recommendations', label: 'User Recommendations', requiredKey: 'tmdb_api_key' }
     ],
@@ -83,6 +84,7 @@ export const sortLabels = {
     'mal_list_order': 'MAL List Order',
     'letterboxd_list_order': 'Letterboxd List Order',
     'recommendations_list_order': 'Recommendations Order',
+    'collection_order': 'Collection Order',
     'CommunityRating': 'Community Rating',
     'ProductionYear': 'Production Year',
     'ProductionYearAsc': 'Production Year (oldest first)',

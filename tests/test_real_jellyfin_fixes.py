@@ -398,3 +398,29 @@ def test_create_group_symlinks_keeps_file_symlink_for_flat_movie_directory(tmp_p
     assert links_created == 1
     assert (group_dir / "MovieA.mkv").is_symlink()
     assert str((group_dir / "MovieA.mkv").readlink()) == str(flat_dir / "MovieA.mkv")
+
+
+def test_fetch_items_for_collection_group_preserves_boxset_order():
+    boxsets = [
+        {"Id": "bs-mcu", "Name": "Marvel Cinematic Universe (Chronologisch)"},
+    ]
+    mcu_items = [
+        {"Id": "m1", "Name": "Captain America", "Type": "Movie", "Path": "/m/cap.mkv"},
+        {"Id": "m2", "Name": "Captain Marvel", "Type": "Movie", "Path": "/m/cm.mkv"},
+    ]
+
+    with (
+        patch.object(sync, "fetch_jellyfin_items", return_value=(boxsets, 1)),
+        patch.object(sync, "fetch_all_jellyfin_items", return_value=mcu_items),
+    ):
+        items, err, code = sync._fetch_items_for_collection_group(
+            "Filmreihen/MCU (Chronologisch)",
+            "Marvel Cinematic Universe (Chronologisch)",
+            "collection_order",
+            "http://jf",
+            "api-key",
+        )
+
+    assert err is None
+    assert code == 200
+    assert [i["Name"] for i in items] == ["Captain America", "Captain Marvel"]
