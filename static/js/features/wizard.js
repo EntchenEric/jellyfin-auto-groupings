@@ -147,6 +147,11 @@ async function finishWizard() {
 
     try {
         await apiPost('/api/config', { ...state.currentConfig, setup_done: true });
+        try {
+            window.sessionStorage.setItem('jfg-start-tour-after-wizard', '1');
+        } catch {
+            // Ignore storage restrictions
+        }
         hideModal('setup-wizard-modal');
         window.location.reload();
     } catch (err) {

@@ -95,6 +95,19 @@ def test_web_ui_end_to_end_in_browser(e2e_session) -> None:
             page.click("#topbar-cleanup-btn")
             page.wait_for_timeout(1000)
             assert page.locator("#cleanup-modal").is_visible()
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+
+            # Interactive Onboarding Tour opens and steps through to Finish
+            page.click("#topbar-tour-btn")
+            page.wait_for_selector("#onboarding-popover", state="visible", timeout=5000)
+            for _ in range(5):
+                page.click("#onboarding-next-btn")
+                page.wait_for_timeout(150)
+            assert page.locator("#onboarding-next-btn").inner_text().strip() == "Finish"
+            page.click("#onboarding-next-btn")
+            page.wait_for_timeout(200)
+            assert not page.locator("#onboarding-popover").is_visible()
 
             browser.close()
     finally:

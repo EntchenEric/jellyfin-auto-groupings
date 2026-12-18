@@ -20,6 +20,7 @@ import { initCoverGenerator } from './features/cover-generator.js';
 import { initPathPicker, openPathPicker, closePicker, confirmPicker, pickerOutsideClick, autoDetectPaths } from './features/path-picker.js';
 import { testConnectionFromSidebar } from './features/test-connection.js';
 import { initSidebarResizer } from './features/sidebar-resizer.js';
+import { initOnboarding, isOnboardingActive } from './features/onboarding.js';
 import { renderGroups, cancelEdit, toggleSortOrder, toggleSeasonal, toggleGroupScheduler, populateSeasonalDays, resetFormUI, initGroupSearch, clearAllGroups } from './features/groupings.js';
 
 const CONFIRM_SYNC_SKIP_KEY = 'jfg-confirm-sync-skip';
@@ -99,7 +100,8 @@ function wireKeyboardShortcuts() {
         // Don't trigger shortcuts when user is typing in an input/textarea/select
         const tag = e.target.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-        // Don't trigger when a modal is open — check computed style for robustness
+        // Don't trigger when a modal or onboarding tour is open
+        if (isOnboardingActive()) return;
         let hasOpenModal = false;
         for (const m of modals) {
             if (window.getComputedStyle(m).display !== 'none') {
@@ -585,6 +587,7 @@ async function bootstrap() {
     }
 
     initWizard();
+    initOnboarding();
 }
 
 document.addEventListener('DOMContentLoaded', bootstrap);
