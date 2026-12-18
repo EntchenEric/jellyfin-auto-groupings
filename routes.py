@@ -920,6 +920,20 @@ def _validate_config_types(new_config: dict[str, Any]) -> list[str]:
     # Top-level list fields
     _check_type(new_config.get("groups"), list, "groups", errors)
 
+    # Optional category_covers mapping (ancestor path -> cover preset dict)
+    cat_covers = new_config.get("category_covers")
+    if cat_covers is not None:
+        if not isinstance(cat_covers, dict):
+            errors.append(
+                f"'category_covers' must be an object, got {type(cat_covers).__name__}",
+            )
+        else:
+            for cat_key, preset in cat_covers.items():
+                if not isinstance(cat_key, str) or not isinstance(preset, dict):
+                    errors.append(
+                        f"'category_covers[{_short(str(cat_key))!r}]' must be an object",
+                    )
+
     # Top-level boolean fields
     for bool_field in (
         "auto_create_libraries",

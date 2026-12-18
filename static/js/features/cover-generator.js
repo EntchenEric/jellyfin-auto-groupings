@@ -5,6 +5,163 @@ import { saveConfig, uploadCover } from '../core/api.js';
 import { showToast, showErrorDialog, showModal, hideModal, getEl, onModalHide } from '../core/ui.js';
 
 let activeCoverIndex = -1;
+let activeCategoryPath = '';
+
+/**
+ * Split a group or category name like ``"Genres/Filme/Action"`` into its
+ * cumulative normalized levels: ``["Genres", "Genres/Filme", "Genres/Filme/Action"]``.
+ *
+ * @param {unknown} rawName
+ * @returns {string[]}
+ */
+export function splitCategoryLevels(rawName) {
+    if (typeof rawName !== 'string') return [];
+    const segments = rawName
+        .replace(/\\/g, '/')
+        .split('/')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const levels = [];
+    for (let i = 0; i < segments.length; i++) {
+        levels.push(segments.slice(0, i + 1).join('/'));
+    }
+    return levels;
+}
+
+/**
+ * Extract all unique parent/intermediate category paths from a list of groups,
+ * excluding any path that is itself a configured group.
+ *
+ * For example, ``[{ name: "Genres/Filme/Action" }, { name: "Genres/Filme/Sci-Fi" }]``
+ * yields ``["Genres", "Genres/Filme"]``.
+ *
+ * @param {object[]} groups
+ * @returns {string[]}
+ */
+export function getAncestorCategories(groups) {
+    if (!Array.isArray(groups)) return [];
+    const groupPaths = new Set();
+    const ancestors = new Set();
+
+    for (const group of groups) {
+        if (!group || typeof group !== 'object' || group.create_as_collection) continue;
+        const levels = splitCategoryLevels(group.name);
+        if (levels.length === 0) continue;
+        groupPaths.add(levels[levels.length - 1]);
+        for (let i = 0; i < levels.length - 1; i++) {
+            ancestors.add(levels[i]);
+        }
+    }
+
+    return [...ancestors]
+        .filter((path) => !groupPaths.has(path))
+        .sort((a, b) => {
+            const depthDiff = a.split('/').length - b.split('/').length;
+            return depthDiff !== 0 ? depthDiff : a.localeCompare(b);
+        });
+}
+
+function findGroupIndexByPath(targetPath) {
+    const groups = state.currentConfig?.groups;
+    if (!Array.isArray(groups)) return -1;
+    return groups.findIndex((g) => {
+        if (!g || typeof g !== 'object') return false;
+        const levels = splitCategoryLevels(g.name);
+        return levels.length > 0 && levels[levels.length - 1] === targetPath;
+    });
+}
+
+function getLeafLabel(path) {
+    const parts = path.split('/').filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : path;
+}
+
+function renderLevelBar(levels, selectedPath) {
+    const levelBar = getEl('cover-level-bar');
+    if (!levelBar) return;
+    if (levels.length <= 1) {
+        levelBar.style.display = 'none';
+        levelBar.innerHTML = '';
+        return;
+    }
+
+    levelBar.innerHTML = '';
+    levelBar.style.display = 'flex';
+
+    const label = document.createElement('span');
+    label.className = 'cover-level-label';
+    label.textContent = 'Category:';
+    levelBar.appendChild(label);
+
+    levels.forEach((levelPath, idx) => {
+        if (idx > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'cover-level-sep';
+            sep.setAttribute('aria-hidden', 'true');
+            sep.textContent = '›';
+            levelBar.appendChild(sep);
+        }
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cover-level-pill' + (levelPath === selectedPath ? ' active' : '');
+        btn.dataset.categoryPath = levelPath;
+        btn.setAttribute('aria-pressed', levelPath === selectedPath ? 'true' : 'false');
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = getLeafLabel(levelPath);
+        btn.appendChild(nameSpan);
+
+        const tag = document.createElement('span');
+        tag.className = 'cover-level-tag';
+        if (idx === 0) {
+            tag.textContent = 'Library';
+        } else if (findGroupIndexByPath(levelPath) >= 0) {
+            tag.textContent = 'Group';
+        } else {
+            tag.textContent = 'Folder';
+        }
+        btn.appendChild(tag);
+
+        btn.addEventListener('click', () => {
+            loadCoverTarget(levelPath, levels);
+        });
+        levelBar.appendChild(btn);
+    });
+}
+
+function loadCoverTarget(targetPath, levels, explicitGroupIndex = null) {
+    activeCategoryPath = targetPath;
+    activeCoverIndex =
+        explicitGroupIndex !== null ? explicitGroupIndex : findGroupIndexByPath(targetPath);
+
+    const group =
+        activeCoverIndex >= 0 ? state.currentConfig?.groups?.[activeCoverIndex] : null;
+    const categoryCovers =
+        state.currentConfig?.category_covers &&
+        typeof state.currentConfig.category_covers === 'object'
+            ? state.currentConfig.category_covers
+            : {};
+    const preset = group || categoryCovers[targetPath] || {};
+
+    const defaultText = targetPath ? getLeafLabel(targetPath) : 'Custom Group';
+    getEl('cover-text').value = preset.cover_text || defaultText;
+    getEl('cover-theme').value = preset.cover_theme || 'modern-dark';
+    getEl('cover-border-style').value = preset.cover_border_style || 'none';
+    getEl('cover-border-color').value = preset.cover_border_color || '#ffffff';
+    getEl('cover-color-1').value = preset.cover_color1 || '#4f46e5';
+    getEl('cover-color-2').value = preset.cover_color2 || '#9333ea';
+
+    const titleEl = getEl('cover-modal-title');
+    if (titleEl) {
+        titleEl.textContent = targetPath
+            ? `Generate Cover — ${targetPath}`
+            : 'Generate Cover (16:9)';
+    }
+
+    renderLevelBar(levels, targetPath);
+    scheduleRender();
+}
 
 //: Timer for the deferred first render, and whether one is still expected.
 let _renderTimer = null;
@@ -273,19 +430,23 @@ const themeFunctions = {
 };
 
 export function openCoverGenerator(index) {
-    activeCoverIndex = index;
-    const group = state.currentConfig.groups[index];
+    const group = state.currentConfig?.groups?.[index];
+    if (!group || typeof group !== 'object') return;
 
-    getEl('cover-text').value = group.cover_text || group.name || 'Custom Group';
-    getEl('cover-theme').value = group.cover_theme || 'modern-dark';
-    getEl('cover-border-style').value = group.cover_border_style || 'none';
-    getEl('cover-border-color').value = group.cover_border_color || '#ffffff';
-    getEl('cover-color-1').value = group.cover_color1 || '#4f46e5';
-    getEl('cover-color-2').value = group.cover_color2 || '#9333ea';
+    const levels = splitCategoryLevels(group.name);
+    const targetPath = levels.length > 0 ? levels[levels.length - 1] : (group.name || '');
 
+    loadCoverTarget(targetPath, levels, index);
     showModal('cover-generator-modal');
+}
 
-    scheduleRender();
+export function openCoverGeneratorForCategory(categoryPath) {
+    const levels = splitCategoryLevels(categoryPath);
+    if (levels.length === 0) return;
+
+    const targetPath = levels[levels.length - 1];
+    loadCoverTarget(targetPath, levels);
+    showModal('cover-generator-modal');
 }
 
 /**
@@ -519,16 +680,18 @@ export function renderCover() {
 }
 
 export function downloadCover() {
-    if (activeCoverIndex < 0) return;
-    const group = state.currentConfig?.groups?.[activeCoverIndex];
-    if (!group) return;
+    const group =
+        activeCoverIndex >= 0 ? state.currentConfig?.groups?.[activeCoverIndex] : null;
+    const targetName = group ? group.name : activeCategoryPath;
+    if (!group && !targetName) return;
     const canvas = getEl('cover-canvas');
     const dataUrl = canvas?.toDataURL('image/jpeg', 0.92);
     if (!dataUrl) return;
 
+    const safeFileName = (targetName || 'group_cover').replace(/[/\\]+/g, '_');
     const a = document.createElement('a');
     a.href = dataUrl;
-    a.download = `${group.name || 'group_cover'}_cover.jpg`;
+    a.download = `${safeFileName}_cover.jpg`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -536,24 +699,45 @@ export function downloadCover() {
 }
 
 export async function applyCover() {
-    if (activeCoverIndex < 0) return;
-    const group = state.currentConfig?.groups?.[activeCoverIndex];
-    if (!group) return;
+    const group =
+        activeCoverIndex >= 0 ? state.currentConfig?.groups?.[activeCoverIndex] : null;
+    const targetName = group ? group.name : activeCategoryPath;
+    if (!targetName) return;
 
     const canvas = getEl('cover-canvas');
     const dataUrl = canvas?.toDataURL('image/jpeg', 0.92);
     if (!dataUrl) return;
 
     try {
-        await uploadCover(group.name, dataUrl);
-        showToast('Cover generated and saved!', 'success');
+        await uploadCover(targetName, dataUrl);
+        showToast(`Cover generated and saved for "${targetName}"!`, 'success');
 
-        group.cover_text = getEl('cover-text')?.value ?? group.cover_text;
-        group.cover_theme = getEl('cover-theme')?.value ?? group.cover_theme;
-        group.cover_border_style = getEl('cover-border-style')?.value ?? group.cover_border_style;
-        group.cover_border_color = getEl('cover-border-color')?.value ?? group.cover_border_color;
-        group.cover_color1 = getEl('cover-color-1')?.value ?? group.cover_color1;
-        group.cover_color2 = getEl('cover-color-2')?.value ?? group.cover_color2;
+        const coverFields = {
+            cover_text: getEl('cover-text')?.value ?? '',
+            cover_theme: getEl('cover-theme')?.value ?? 'modern-dark',
+            cover_border_style: getEl('cover-border-style')?.value ?? 'none',
+            cover_border_color: getEl('cover-border-color')?.value ?? '#ffffff',
+            cover_color1: getEl('cover-color-1')?.value ?? '#4f46e5',
+            cover_color2: getEl('cover-color-2')?.value ?? '#9333ea',
+        };
+
+        if (group) {
+            group.cover_text = coverFields.cover_text || group.cover_text;
+            group.cover_theme = coverFields.cover_theme || group.cover_theme;
+            group.cover_border_style = coverFields.cover_border_style || group.cover_border_style;
+            group.cover_border_color = coverFields.cover_border_color || group.cover_border_color;
+            group.cover_color1 = coverFields.cover_color1 || group.cover_color1;
+            group.cover_color2 = coverFields.cover_color2 || group.cover_color2;
+        } else {
+            if (
+                !state.currentConfig.category_covers ||
+                typeof state.currentConfig.category_covers !== 'object' ||
+                Array.isArray(state.currentConfig.category_covers)
+            ) {
+                state.currentConfig.category_covers = {};
+            }
+            state.currentConfig.category_covers[targetName] = coverFields;
+        }
 
         await saveConfig(state.currentConfig);
         hideModal('cover-generator-modal');
