@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import copy
 import hmac
 import logging
@@ -48,8 +49,11 @@ from config import (
 )
 from jellyfin import (
     _PAGE_LIMIT,
+    DEFAULT_ITEM_TYPES,
     RECURSIVE_TRUE,
     SORT_MAP,
+    _auth_headers,
+    _get_json_object,
     _paginate_jellyfin,
     delete_virtual_folder,
     fetch_jellyfin_items,
@@ -61,6 +65,7 @@ from sync import (
 )
 from sync import (
     SyncBusyError,
+    _filter_out_virtual_library_items,
     clear_library_cache,
     get_cover_path,
     preview_group,
@@ -1086,7 +1091,7 @@ def test_server() -> ResponseReturnValue:
     try:
         response = network.get(
             f"{url}/System/Info",
-            headers={"X-Emby-Token": api_key},
+            headers=_auth_headers(api_key),
             timeout=_TEST_SERVER_TIMEOUT,
         )
         if response.status_code == 200:
@@ -1147,6 +1152,31 @@ def _fetch_jellyfin_endpoint(
                 len(items),
             )
             return items
+        if endpoint == "Tags":
+            # Modern Jellyfin removed/never exposed /Tags (404); tags are
+            # returned under /Items/Filters instead.
+            try:
+                data = _get_json_object(
+                    f"{base_url}/Items/Filters",
+                    headers=_auth_headers(api_key),
+                    params={
+                        "Recursive": RECURSIVE_TRUE,
+                        "IncludeItemTypes": DEFAULT_ITEM_TYPES,
+                    },
+                    timeout=timeout,
+                )
+                raw_tags = data.get("Tags")
+                if isinstance(raw_tags, list):
+                    return [
+                        {"Name": tag}
+                        for tag in raw_tags
+                        if isinstance(tag, str) and tag.strip()
+                    ]
+            except (RuntimeError, requests.RequestException):
+                logger.debug(
+                    "Fallback GET /Items/Filters also failed for Tags",
+                    exc_info=True,
+                )
         logger.exception("Failed to fetch any items from %s", endpoint)
         raise
     except requests.RequestException:
@@ -1166,8 +1196,8 @@ def get_jellyfin_metadata() -> ResponseReturnValue:
     """Return aggregated metadata (genres, studios, tags, actors) from Jellyfin.
 
     Uses Jellyfin's dedicated ``/Genres``, ``/Studios``, ``/Persons``, and
-    ``/Tags`` endpoints fetched in parallel, which is orders of magnitude
-    faster than scanning all items recursively.
+    ``/Items/Filters`` (tags) endpoints fetched in parallel, which is orders
+    of magnitude faster than scanning all items recursively.
 
     Returns:
         JSON with ``status`` and a ``metadata`` object containing ``genre``,
@@ -1339,7 +1369,17 @@ def upload_cover() -> ResponseReturnValue:
             return _error("Could not resolve cover storage path", 500)
 
         Path(cover_path).parent.mkdir(parents=True, exist_ok=True)
-        with Path(cover_path).open("wb") as f:
+        # Remove any stale cover files with a different extension for this group
+        # so sync always picks up the newly uploaded cover.
+        cover_file = Path(cover_path)
+        for other_ext in _MIME_TO_EXT.values():
+            if other_ext == ext:
+                continue
+            stale = cover_file.with_suffix(f".{other_ext}")
+            if stale.exists():
+                with contextlib.suppress(OSError):
+                    stale.unlink()
+        with cover_file.open("wb") as f:
             f.write(decoded)
 
         return _success("Cover saved successfully")
@@ -1483,6 +1523,12 @@ def preview_grouping() -> ResponseReturnValue:
 
         if error is not None:
             return _error(error, status_code)
+
+        items = _filter_out_virtual_library_items(
+            items,
+            str(config.get("target_path") or ""),
+            str(config.get("target_path_in_jellyfin") or ""),
+        )
 
         # Return summary count and first few items
         results = [

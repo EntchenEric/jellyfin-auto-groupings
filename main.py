@@ -53,7 +53,11 @@ class JellyfinGroupings:
         if not self.api_key:
             err_msg = "API key is missing."
             raise ValueError(err_msg)
-        return {"X-Emby-Token": self.api_key, "Content-Type": "application/json"}
+        return {
+            "Authorization": f'MediaBrowser Token="{self.api_key}"',
+            "X-Emby-Token": self.api_key,
+            "Content-Type": "application/json",
+        }
 
     def get_collections(self) -> list[dict[str, Any]]:
         """Fetch all collection folders from Jellyfin."""

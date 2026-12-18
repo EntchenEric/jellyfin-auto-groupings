@@ -60,6 +60,7 @@ from jellyfin import (
     find_collection_by_name,
     get_libraries,
     get_user_recent_items,
+    get_users,
     set_collection_image,
     set_virtual_folder_image,
 )
@@ -230,6 +231,9 @@ def _translate_path(
     return jellyfin_path
 
 
+_COVER_EXTENSIONS: tuple[str, ...] = ("jpg", "png", "webp", "gif")
+
+
 def get_cover_path(
     group_name: str,
     target_base: str,
@@ -241,6 +245,10 @@ def get_cover_path(
     Resolution order:
     1. Library-local ``.covers/`` directory under *target_base* (new storage location).
     2. Internal ``config/covers/`` directory (legacy storage location).
+
+    When *check_exists* is ``True``, checks the requested *ext* first and then
+    all other supported cover image extensions (``jpg``, ``png``, ``webp``,
+    ``gif``) so covers uploaded in any supported format are discovered.
 
     Args:
         group_name: The human-readable name of the group.
@@ -261,32 +269,34 @@ def get_cover_path(
         usedforsecurity=False,
     ).hexdigest()
 
-    # Priority 1: Library-local .covers/ directory (new storage location)
-    lib_cover_path = str(Path(target_base) / ".covers" / f"{safe_name}.{ext}")
-
-    # Priority 2: Internal config/covers/ directory (legacy storage location)
-    legacy_cover_path = str(
-        Path(__file__).resolve().parent / "config" / "covers" / f"{safe_name}.{ext}",
-    )
+    lib_covers_dir = Path(target_base) / ".covers"
+    legacy_covers_dir = Path(__file__).resolve().parent / "config" / "covers"
 
     if not check_exists:
         # Resolving where to SAVE: prefer library-local if target_base exists
         if target_base and Path(target_base).is_dir():
-            return lib_cover_path
-        return legacy_cover_path
+            return str(lib_covers_dir / f"{safe_name}.{ext}")
+        return str(legacy_covers_dir / f"{safe_name}.{ext}")
 
-    if Path(lib_cover_path).exists():
-        return lib_cover_path
-    if Path(legacy_cover_path).exists():
-        return legacy_cover_path
+    exts_to_check = (ext, *(e for e in _COVER_EXTENSIONS if e != ext))
+    for candidate_ext in exts_to_check:
+        lib_cover = lib_covers_dir / f"{safe_name}.{candidate_ext}"
+        if lib_cover.exists():
+            return str(lib_cover)
+    for candidate_ext in exts_to_check:
+        legacy_cover = legacy_covers_dir / f"{safe_name}.{candidate_ext}"
+        if legacy_cover.exists():
+            return str(legacy_cover)
 
     return None
 
 
-#: Keyed by ``(url, api_key, include_people)`` — the People-bearing fetch is a
-#: superset of the lean one and must not be served from the same entry.
-_LIBRARY_CACHE: dict[tuple[str, str, bool], tuple[float, list[dict[str, Any]]]] = {}
+#: Keyed by ``(url, api_key, include_people)`` (or 4-tuple with ``user_id``
+#: when user-specific ``UserData`` is requested) — the People-bearing fetch is
+#: a superset of the lean one and must not be served from the same entry.
+_LIBRARY_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
 _LIBRARY_CACHE_LOCK = threading.RLock()
+_ADMIN_USER_CACHE: dict[tuple[str, str], str] = {}
 
 
 def clear_library_cache() -> None:
@@ -297,7 +307,55 @@ def clear_library_cache() -> None:
     """
     with _LIBRARY_CACHE_LOCK:
         _LIBRARY_CACHE.clear()
+        _ADMIN_USER_CACHE.clear()
     logger.debug("Jellyfin library cache cleared")
+
+
+def _resolve_watch_state_user_id(
+    url: str,
+    api_key: str,
+    user_id: str = "",
+) -> str | None:
+    """Return a Jellyfin user ID for watch-state queries, or ``None``.
+
+    Jellyfin requires ``UserId`` when filtering by ``IsPlayed`` / ``IsUnplayed``
+    or requesting per-user ``UserData``. When no explicit *user_id* is provided,
+    resolves the first administrator user (falling back to the first user) and
+    caches the lookup per ``(url, api_key)``.
+    """
+    if user_id:
+        return user_id
+    cache_key = (url, api_key)
+    with _LIBRARY_CACHE_LOCK:
+        cached = _ADMIN_USER_CACHE.get(cache_key)
+    if cached:
+        return cached
+    try:
+        users = get_users(url, api_key, timeout=_METADATA_FETCH_TIMEOUT)
+    except (RuntimeError, OSError, ValueError):
+        logger.debug(
+            "Could not resolve Jellyfin user ID for watch_state", exc_info=True
+        )
+        return None
+    resolved: str | None = None
+    for user in users:
+        policy = user.get("Policy")
+        if (
+            isinstance(policy, dict)
+            and policy.get("IsAdministrator")
+            and user.get("Id")
+        ):
+            resolved = str(user["Id"])
+            break
+    if not resolved:
+        for user in users:
+            if user.get("Id"):
+                resolved = str(user["Id"])
+                break
+    if resolved:
+        with _LIBRARY_CACHE_LOCK:
+            _ADMIN_USER_CACHE[cache_key] = resolved
+    return resolved
 
 
 def _is_cache_fresh(entry: tuple[float, list[dict[str, Any]]]) -> bool:
@@ -366,6 +424,7 @@ def _fetch_full_library(
     group_name: str,
     *,
     include_people: bool = False,
+    user_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, int]:
     """Fetch the full Jellyfin library, cached with a TTL.
 
@@ -387,12 +446,18 @@ def _fetch_full_library(
             rules need it, and it is expensive enough to time the request
             out on a mid-sized library, so it is off by default.  Cached
             separately from the lean variant.
+        user_id: Optional Jellyfin user ID so ``UserData`` (watched state)
+            is populated on returned items.
 
     Returns:
         A (raw_items, error, status_code) tuple.
 
     """
-    cache_key = (url, api_key, include_people)
+    cache_key: tuple[Any, ...] = (
+        (url, api_key, include_people, user_id)
+        if user_id
+        else (url, api_key, include_people)
+    )
     with _LIBRARY_CACHE_LOCK:
         if cache_key in _LIBRARY_CACHE:
             entry = _LIBRARY_CACHE[cache_key]
@@ -404,15 +469,20 @@ def _fetch_full_library(
     fields = (
         _FULL_LIBRARY_FIELDS_WITH_PEOPLE if include_people else _FULL_LIBRARY_FIELDS
     )
+    query_params: dict[str, str] = {
+        "Recursive": RECURSIVE_TRUE,
+        "CollapseBoxSetItems": "false",
+        "Fields": fields,
+        "IncludeItemTypes": DEFAULT_ITEM_TYPES,
+    }
+    if user_id:
+        query_params["UserId"] = user_id
+
     try:
         all_items = fetch_all_jellyfin_items(
             url,
             api_key,
-            {
-                "Recursive": RECURSIVE_TRUE,
-                "Fields": fields,
-                "IncludeItemTypes": DEFAULT_ITEM_TYPES,
-            },
+            query_params,
             limit=(
                 _FULL_LIBRARY_PEOPLE_PAGE_SIZE
                 if include_people
@@ -444,6 +514,32 @@ def _fetch_full_library(
         return all_items, None, 200
 
 
+_PROVIDER_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "anilist": ("anilist",),
+    "myanimelist": ("myanimelist", "mal"),
+    "mal": ("mal", "myanimelist"),
+    "imdb": ("imdb",),
+    "tmdb": ("tmdb",),
+}
+
+
+def _lookup_provider_id(provider_ids: dict[str, Any], provider_key: str) -> Any:
+    """Look up *provider_key* in *provider_ids*, tolerating case and aliases.
+
+    Jellyfin NFO parsers store ``<uniqueid type="anilist">`` / ``"mal"`` in
+    lowercase while plugins use ``"AniList"`` / ``"MyAnimeList"``.
+    """
+    val = provider_ids.get(provider_key)
+    if val:
+        return val
+    lower_key = provider_key.lower()
+    aliases = _PROVIDER_KEY_ALIASES.get(lower_key, (lower_key,))
+    for k, v in provider_ids.items():
+        if isinstance(k, str) and k.lower() in aliases and v:
+            return v
+    return None
+
+
 def _match_jellyfin_items_by_provider(
     external_ids: list[Any],
     provider_key: str,
@@ -470,7 +566,17 @@ def _match_jellyfin_items_by_provider(
         A (items, error, status_code) tuple.
 
     """
-    raw_items, error, status_code = _fetch_full_library(url, api_key, group_name)
+    user_id = (
+        _resolve_watch_state_user_id(url, api_key)
+        if watch_state in ("watched", "unwatched")
+        else None
+    )
+    if user_id:
+        raw_items, error, status_code = _fetch_full_library(
+            url, api_key, group_name, user_id=user_id
+        )
+    else:
+        raw_items, error, status_code = _fetch_full_library(url, api_key, group_name)
     if error is not None:
         return [], error, status_code
 
@@ -486,7 +592,7 @@ def _match_jellyfin_items_by_provider(
         provider_ids = item.get("ProviderIds")
         if not isinstance(provider_ids, dict):
             continue
-        val = provider_ids.get(provider_key)
+        val = _lookup_provider_id(provider_ids, provider_key)
         if val:
             key = str(val).lower() if case_insensitive else str(val)
             jf_by_provider[key] = item
@@ -1040,7 +1146,17 @@ def _fetch_items_for_letterboxd_group(
 
     # Letterboxd IDs can be IMDb (tt...) or TMDb (numeric)
     # Filter them properly
-    raw_items, error, status_code = _fetch_full_library(url, api_key, group_name)
+    user_id = (
+        _resolve_watch_state_user_id(url, api_key)
+        if watch_state in ("watched", "unwatched")
+        else None
+    )
+    if user_id:
+        raw_items, error, status_code = _fetch_full_library(
+            url, api_key, group_name, user_id=user_id
+        )
+    else:
+        raw_items, error, status_code = _fetch_full_library(url, api_key, group_name)
     if error is not None:
         return [], error, status_code
 
@@ -1495,13 +1611,27 @@ def _fetch_items_for_complex_group(
     # Only actor rules read item["People"], and requesting that field is slow
     # enough to time the fetch out, so pay for it only when it is used.
     needs_people = any(r["type"] == "actor" for r in valid_rules)
-
-    raw_items, error, status_code = _fetch_full_library(
-        url,
-        api_key,
-        group_name,
-        include_people=needs_people,
+    user_id = (
+        _resolve_watch_state_user_id(url, api_key)
+        if watch_state in ("watched", "unwatched")
+        else None
     )
+
+    if user_id:
+        raw_items, error, status_code = _fetch_full_library(
+            url,
+            api_key,
+            group_name,
+            include_people=needs_people,
+            user_id=user_id,
+        )
+    else:
+        raw_items, error, status_code = _fetch_full_library(
+            url,
+            api_key,
+            group_name,
+            include_people=needs_people,
+        )
     if error is not None:
         return [], error, status_code
 
@@ -1549,6 +1679,7 @@ def _fetch_items_for_metadata_group(
     """
     params: dict[str, str] = {
         "Recursive": RECURSIVE_TRUE,
+        "CollapseBoxSetItems": "false",
         "Fields": "Path",
         "IncludeItemTypes": ITEM_TYPE_FILTERS.get(item_type, DEFAULT_ITEM_TYPES),
     }
@@ -1558,8 +1689,14 @@ def _fetch_items_for_metadata_group(
 
     if watch_state == "unwatched":
         params["Filters"] = "IsUnplayed"
+        resolved_uid = _resolve_watch_state_user_id(url, api_key)
+        if resolved_uid:
+            params["UserId"] = resolved_uid
     elif watch_state == "watched":
         params["Filters"] = "IsPlayed"
+        resolved_uid = _resolve_watch_state_user_id(url, api_key)
+        if resolved_uid:
+            params["UserId"] = resolved_uid
 
     # Apply Jellyfin-side sorting
     if sort_order and sort_order in SORT_MAP and sort_order not in _LIST_ORDER_VALUES:
@@ -2146,9 +2283,14 @@ def _create_group_symlinks(
         used_dest_names.add(file_name)
 
         dest_path: str = str(Path(group_dir) / file_name)
+        # Point the symlink at Jellyfin's own path (source_path) so Jellyfin
+        # can always resolve it inside its container/host, even when this app
+        # mounts the same media at a different media_path_on_host prefix.
+        # When both prefixes match (or are unset), source_path == host_path.
+        symlink_target = source_path
         if _create_or_preview_link(
             item,
-            host_path,
+            symlink_target,
             dest_path,
             file_name,
             dry_run,
@@ -2251,7 +2393,8 @@ def _prepare_group_directory(
         Path(group_dir).mkdir(parents=True, exist_ok=True)
 
         if source_cover:
-            poster_dest = str(Path(group_dir) / "poster.jpg")
+            cover_ext = Path(source_cover).suffix or ".jpg"
+            poster_dest = str(Path(group_dir) / f"poster{cover_ext}")
             try:
                 shutil.copy2(source_cover, poster_dest)
                 logger.info(
@@ -2672,6 +2815,12 @@ def _process_group(
     if error is not None:
         return {"group": group_name, "links": 0, "error": error}
 
+    items = _filter_out_virtual_library_items(
+        items,
+        target_base,
+        target_path_in_jellyfin,
+    )
+
     if not items:
         return {"group": group_name, "links": 0}
 
@@ -2733,6 +2882,44 @@ def _process_group(
     )
 
     return result
+
+
+def _is_inside_root(item_path: str, root: str) -> bool:
+    """Return True if *item_path* lies inside *root* (lexical prefix check)."""
+    if not item_path or not root:
+        return False
+    norm_root = root.rstrip("/")
+    if not norm_root:
+        return False
+    norm_item = item_path.rstrip("/")
+    return norm_item == norm_root or norm_item.startswith(norm_root + "/")
+
+
+def _filter_out_virtual_library_items(
+    items: list[dict[str, Any]],
+    target_base: str,
+    target_path_in_jellyfin: str,
+) -> list[dict[str, Any]]:
+    """Drop items that live inside the generated virtual-library directories.
+
+    Once Jellyfin scans a virtual library created by this app, those symlinks
+    appear as additional items in ``/Items``. Excluding them here prevents
+    feedback loops and duplicate symlinks on subsequent sync runs.
+    """
+    roots = [r for r in (target_path_in_jellyfin, target_base) if r]
+    if not roots:
+        return items
+    filtered: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_path = item.get("Path")
+        if isinstance(item_path, str) and any(
+            _is_inside_root(item_path, r) for r in roots
+        ):
+            continue
+        filtered.append(item)
+    return filtered
 
 
 def _parse_mmdd(value: str | None) -> tuple[int, int]:
@@ -3249,6 +3436,12 @@ def _run_cleanup_unlocked(config: dict[str, Any]) -> int:
 
     """
     target_base: str = str(config.get("target_path") or "")
+    jellyfin_root: str = str(
+        config.get("media_path_in_jellyfin") or config.get("jellyfin_root", ""),
+    )
+    host_root: str = str(
+        config.get("media_path_on_host") or config.get("host_root", ""),
+    )
 
     if not target_base or not Path(target_base).is_dir():
         logger.info("Cleanup aborted: invalid target base path '%s'", target_base)
@@ -3259,6 +3452,17 @@ def _run_cleanup_unlocked(config: dict[str, Any]) -> int:
     # Use rglob to catch broken symlink directories that os.walk would miss
     for path in Path(target_base).rglob("*"):
         if path.is_symlink() and not path.exists():
+            # When media_path_in_jellyfin != media_path_on_host, symlinks point
+            # at Jellyfin's path so Jellyfin can resolve them. Translate back to
+            # host_root before deciding the symlink is broken.
+            if jellyfin_root and host_root:
+                try:
+                    raw_target = str(path.readlink())
+                    translated = _translate_path(raw_target, jellyfin_root, host_root)
+                    if translated != raw_target and Path(translated).exists():
+                        continue
+                except OSError:
+                    pass
             try:
                 path.unlink()
                 logger.info("Deleted broken symlink: %s", path)

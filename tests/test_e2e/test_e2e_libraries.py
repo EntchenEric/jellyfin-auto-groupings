@@ -3,7 +3,7 @@
 import pytest
 import requests
 
-from .conftest import api_get
+from .conftest import CSRF_HEADERS, api_get
 
 pytestmark = pytest.mark.e2e
 
@@ -29,6 +29,7 @@ class TestE2ELibraries:
         resp = requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
         assert resp.status_code == 200

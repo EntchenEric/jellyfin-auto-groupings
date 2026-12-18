@@ -8,6 +8,7 @@ complex-rule evaluation, seasonal guard, and symlink collision handling).
 
 from __future__ import annotations
 
+import base64
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -205,7 +206,7 @@ def test_upload_image_posts_bytes_with_mime(tmp_path):
         jellyfin._upload_image("http://jf", "k", "i1", str(image))
 
     kwargs = post.call_args[1]
-    assert kwargs["data"] == b"\x89PNG fake"
+    assert kwargs["data"] == base64.b64encode(b"\x89PNG fake")
     assert kwargs["headers"]["Content-Type"] == "image/png"
 
 

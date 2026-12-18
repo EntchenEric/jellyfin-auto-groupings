@@ -19,6 +19,11 @@ E2E_JELLYFIN_URL_INTERNAL = os.environ.get(
     "http://jellyfin:8096",
 )
 E2E_API_KEY = os.environ.get("JELLYFIN_API_KEY", "")
+E2E_TARGET_PATH = os.environ.get("E2E_TARGET_PATH", "/output")
+E2E_MEDIA_PATH = os.environ.get("E2E_MEDIA_PATH", "/media")
+
+
+CSRF_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 
 
 def wait_for_app(timeout=30) -> bool:
@@ -81,10 +86,10 @@ def e2e_session(e2e_app_url, e2e_jellyfin_url, e2e_api_key):
     config = {
         "jellyfin_url": E2E_JELLYFIN_URL_INTERNAL,
         "api_key": e2e_api_key,
-        "target_path": "/tmp/e2e-test-output",
-        "media_path_in_jellyfin": "/media",
-        "media_path_on_host": "/media",
-        "target_path_in_jellyfin": "/groupings",
+        "target_path": E2E_TARGET_PATH,
+        "media_path_in_jellyfin": E2E_MEDIA_PATH,
+        "media_path_on_host": E2E_MEDIA_PATH,
+        "target_path_in_jellyfin": E2E_TARGET_PATH,
         "setup_done": True,
         "groups": [],
         "scheduler": {
@@ -95,7 +100,12 @@ def e2e_session(e2e_app_url, e2e_jellyfin_url, e2e_api_key):
             "cleanup_schedule": "",
         },
     }
-    resp = requests.post(f"{e2e_app_url}/api/config", json=config, timeout=10)
+    resp = requests.post(
+        f"{e2e_app_url}/api/config",
+        json=config,
+        headers=CSRF_HEADERS,
+        timeout=10,
+    )
     assert resp.status_code == 200
     return {
         "app_url": e2e_app_url,
@@ -108,7 +118,7 @@ def e2e_session(e2e_app_url, e2e_jellyfin_url, e2e_api_key):
 def api_post(session, path, data=None):
     """POST to the app API."""
     url = f"{session['app_url']}{path}"
-    resp = requests.post(url, json=data or {}, timeout=10)
+    resp = requests.post(url, json=data or {}, headers=CSRF_HEADERS, timeout=10)
     return resp.json()
 
 

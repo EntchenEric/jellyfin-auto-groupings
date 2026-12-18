@@ -78,6 +78,7 @@ class JellyfinClient:
         self.timeout = timeout
         self.session = requests.Session()
         self.headers = {
+            "Authorization": f'MediaBrowser Token="{self.api_key}"',
             "X-Emby-Token": self.api_key,
             "Content-Type": "application/json",
         }
@@ -192,6 +193,7 @@ class JellyfinClient:
             self.user_id = self.get_first_admin_user_id()
         params = {
             "Recursive": "true",
+            "CollapseBoxSetItems": "false",
             "Fields": "Tags,Genres,ProductionYear,PremiereDate,Overview",
         }
         if item_types:

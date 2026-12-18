@@ -7,6 +7,7 @@ Jellyfin ``/Items`` endpoint.
 
 from __future__ import annotations
 
+import base64
 import logging
 import mimetypes
 from http import HTTPStatus
@@ -99,11 +100,18 @@ SORT_MAP: dict[str, tuple[str, str]] = {
 def _auth_headers(api_key: str) -> dict[str, str]:
     """Return Jellyfin authentication headers for *api_key*.
 
+    Sends both the modern ``Authorization: MediaBrowser Token="..."`` header
+    (required by Jellyfin 11+/12+) and the legacy ``X-Emby-Token`` header for
+    backward compatibility with older Jellyfin servers.
+
     Args:
         api_key: Jellyfin API key.
 
     """
-    return {"X-Emby-Token": api_key}
+    return {
+        "Authorization": f'MediaBrowser Token="{api_key}"',
+        "X-Emby-Token": api_key,
+    }
 
 
 def _format_request_error(
@@ -989,8 +997,13 @@ def _upload_image(
     headers = _auth_headers(api_key)
     headers["Content-Type"] = mime_type or "application/octet-stream"
     url = f"{base_url}/Items/{item_id}/Images/Primary"
+    # Jellyfin's POST /Items/{id}/Images/{type} endpoint expects the image
+    # payload to be base64-encoded in the request body (raw bytes return 500).
+    encoded_image = base64.b64encode(image_bytes)
     try:
-        response = network.post(url, data=image_bytes, headers=headers, timeout=timeout)
+        response = network.post(
+            url, data=encoded_image, headers=headers, timeout=timeout
+        )
         response.raise_for_status()
     except requests.exceptions.RequestException as exc:
         _raise_request_error(exc, f"Failed to upload image for item {item_id!r}")

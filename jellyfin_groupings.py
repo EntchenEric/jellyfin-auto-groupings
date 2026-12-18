@@ -56,6 +56,7 @@ class JellyfinClient:
         self.session = requests.Session()
         self.session.headers.update(
             {
+                "Authorization": f'MediaBrowser Token="{self.api_key}"',
                 "X-Emby-Token": self.api_key,
                 "Content-Type": "application/json",
             }

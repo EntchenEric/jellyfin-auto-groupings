@@ -3,7 +3,7 @@
 import pytest
 import requests
 
-from .conftest import api_get, api_post
+from .conftest import CSRF_HEADERS, api_get, api_post
 
 pytestmark = pytest.mark.e2e
 
@@ -20,6 +20,7 @@ class TestE2ESync:
         requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
         yield
@@ -29,6 +30,7 @@ class TestE2ESync:
         requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
 
@@ -52,6 +54,7 @@ class TestE2ESync:
         resp = requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
         assert resp.status_code == 200
@@ -82,6 +85,7 @@ class TestE2ESync:
         requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
 

@@ -37,6 +37,7 @@ class JellyfinGroupings:
         self.api_key = api_key
         self.timeout = timeout
         self.headers = {
+            "Authorization": f'MediaBrowser Token="{self.api_key}"',
             "X-Emby-Token": self.api_key,
             "Content-Type": "application/json",
         }
