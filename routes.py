@@ -48,7 +48,6 @@ from config import (
     save_config,
 )
 from jellyfin import (
-    _PAGE_LIMIT,
     DEFAULT_ITEM_TYPES,
     RECURSIVE_TRUE,
     SORT_MAP,
@@ -1044,6 +1043,7 @@ def update_config() -> ResponseReturnValue:
 
     # Clear any cached Jellyfin data — the server URL or API key may have changed
     clear_library_cache()
+    _clear_metadata_cache()
 
     try:
         update_scheduler_jobs()
@@ -1108,6 +1108,16 @@ def test_server() -> ResponseReturnValue:
 # ---------------------------------------------------------------------------
 
 
+_METADATA_PAGE_LIMIT: int = 2000
+_METADATA_CACHE_TTL: int = 300
+_METADATA_CACHE: dict[tuple[str, str], tuple[float, dict[str, list[str]]]] = {}
+
+
+def _clear_metadata_cache() -> None:
+    """Clear the cached Jellyfin metadata response."""
+    _METADATA_CACHE.clear()
+
+
 def _fetch_jellyfin_endpoint(
     base_url: str,
     api_key: str,
@@ -1134,13 +1144,19 @@ def _fetch_jellyfin_endpoint(
 
     """
     items: list[dict[str, Any]] = []
+    params: dict[str, str] = {
+        "EnableImages": "false",
+        "EnableUserData": "false",
+    }
+    if extra_params:
+        params.update(extra_params)
     try:
         for page in _paginate_jellyfin(
             base_url,
             api_key,
             endpoint,
-            extra_params,
-            limit=_PAGE_LIMIT,
+            params,
+            limit=_METADATA_PAGE_LIMIT,
             timeout=timeout,
         ):
             items.extend(page)
@@ -1207,6 +1223,13 @@ def get_jellyfin_metadata() -> ResponseReturnValue:
     try:
         url, api_key = _get_jellyfin_config()
 
+        cache_key = (url, api_key)
+        use_cache = not current_app.config.get("TESTING")
+        if use_cache:
+            cached = _METADATA_CACHE.get(cache_key)
+            if cached and (time.monotonic() - cached[0]) < _METADATA_CACHE_TTL:
+                return _success("", metadata=cached[1])
+
         result: dict[str, list[str]] = {}
         failed = 0
 
@@ -1245,6 +1268,9 @@ def get_jellyfin_metadata() -> ResponseReturnValue:
 
         if failed >= len(futures):
             return _error("Failed to fetch metadata from Jellyfin", 400)
+
+        if use_cache and failed == 0:
+            _METADATA_CACHE[cache_key] = (time.monotonic(), result)
 
         return _success("", metadata=result)
     except (RuntimeError, OSError) as exc:
