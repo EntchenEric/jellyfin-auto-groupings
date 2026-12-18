@@ -282,20 +282,25 @@ class TestE2ERealWorkflows:
             (c for c in cols if c.get("Name") == "E2E SciFi Collection"), None
         )
         assert scifi_col is not None, "Collection was not created in Jellyfin"
-        col_items = (
-            requests.get(
-                f"{jf_url}/Items",
-                headers=hdrs,
-                params={
-                    "ParentId": scifi_col["Id"],
-                    "Recursive": "true",
-                    "IncludeItemTypes": "Movie,Series",
-                },
-                timeout=15,
+        col_items: list[dict] = []
+        for _ in range(15):
+            col_items = (
+                requests.get(
+                    f"{jf_url}/Items",
+                    headers=hdrs,
+                    params={
+                        "ParentId": scifi_col["Id"],
+                        "Recursive": "true",
+                        "IncludeItemTypes": "Movie,Series",
+                    },
+                    timeout=15,
+                )
+                .json()
+                .get("Items", [])
             )
-            .json()
-            .get("Items", [])
-        )
+            if len(col_items) >= 5:
+                break
+            time.sleep(1)
         assert len(col_items) == 5, (
             f"Expected 5 items in collection, got {[i.get('Name') for i in col_items]}"
         )

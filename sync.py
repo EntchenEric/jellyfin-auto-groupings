@@ -62,6 +62,7 @@ from jellyfin import (
     get_user_recent_items,
     get_users,
     set_collection_image,
+    set_subfolder_image,
     set_virtual_folder_image,
 )
 from letterboxd import fetch_letterboxd_list
@@ -2151,32 +2152,50 @@ def _auto_set_library_cover(
     api_key: str,
     dry_run: bool,
     auto_set_library_covers: bool,
+    *,
+    group_dir: str = "",
+    target_path_in_jellyfin: str = "",
 ) -> None:
-    """Set the library cover image via API if configured.
+    """Set the library or nested subfolder cover image via API if configured.
 
     Args:
-        group_name: The group name.
+        group_name: The group name (may be nested, e.g. ``"Filme/Action"``).
         source_cover: Path to the cover image, or ``None``.
         url: Jellyfin base URL.
         api_key: Jellyfin API key.
         dry_run: If True, do not actually set the cover.
         auto_set_library_covers: Whether auto-setting is enabled.
+        group_dir: Host-side path of the group directory.
+        target_path_in_jellyfin: Jellyfin-side root path for groupings.
 
     """
+    if (
+        dry_run
+        or not auto_set_library_covers
+        or not source_cover
+        or not Path(source_cover).exists()
+    ):
+        return
+
     relpath = normalize_group_relpath(group_name)
     if relpath is not None and "/" in relpath:
-        # Nested groups have their poster.<ext> copied directly into their
-        # sub-folder so Jellyfin picks it up as the folder image inside the
-        # parent library; they are not separate top-level libraries.
+        root_library = relpath.split("/")[0]
+        jf_folder_path = (
+            str(Path(target_path_in_jellyfin) / relpath)
+            if target_path_in_jellyfin
+            else group_dir
+        )
+        logger.info(
+            "Setting cover image for nested grouping %r (path=%r) in library %r via API",
+            group_name,
+            jf_folder_path,
+            root_library,
+        )
+        set_subfolder_image(url, api_key, root_library, jf_folder_path, source_cover)
         return
-    if (
-        not dry_run
-        and auto_set_library_covers
-        and source_cover
-        and Path(source_cover).exists()
-    ):
-        logger.info("Setting cover image for library %r via API", group_name)
-        set_virtual_folder_image(url, api_key, group_name, source_cover)
+
+    logger.info("Setting cover image for library %r via API", group_name)
+    set_virtual_folder_image(url, api_key, group_name, source_cover)
 
 
 def _create_or_preview_link(
@@ -2408,16 +2427,17 @@ def _prepare_group_directory(
 
         if source_cover:
             cover_ext = Path(source_cover).suffix or ".jpg"
-            poster_dest = str(Path(group_dir) / f"poster{cover_ext}")
-            try:
-                shutil.copy2(source_cover, poster_dest)
-                logger.info(
-                    "Copied cover image from %s to %s",
-                    source_cover,
-                    poster_dest,
-                )
-            except OSError:
-                logger.exception("Failed to copy cover image")
+            for dest_name in (f"poster{cover_ext}", f"folder{cover_ext}"):
+                poster_dest = str(Path(group_dir) / dest_name)
+                try:
+                    shutil.copy2(source_cover, poster_dest)
+                    logger.info(
+                        "Copied cover image from %s to %s",
+                        source_cover,
+                        poster_dest,
+                    )
+                except OSError:
+                    logger.exception("Failed to copy cover image to %s", poster_dest)
 
     return source_cover
 
@@ -2893,6 +2913,8 @@ def _process_group(
         api_key,
         dry_run,
         auto_set_library_covers,
+        group_dir=group_dir,
+        target_path_in_jellyfin=target_path_in_jellyfin,
     )
 
     return result

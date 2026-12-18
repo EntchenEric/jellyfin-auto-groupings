@@ -181,6 +181,21 @@ def _wait_for_scan_and_mark_watched(
         )
         raise TimeoutError(msg)
 
+    # Also wait for Jellyfin's GenresPostScanTask to populate /Genres
+    genres_deadline = time.monotonic() + 30
+    while time.monotonic() < genres_deadline:
+        g_resp = requests.get(
+            f"{base_url}/Genres",
+            headers=headers,
+            params={"StartIndex": 0, "Limit": 50},
+            timeout=15,
+        )
+        if g_resp.status_code == 200:
+            genre_names = [g.get("Name") for g in g_resp.json().get("Items", [])]
+            if "Action" in genre_names:
+                break
+        time.sleep(1)
+
     for item in items:
         if item.get("Name") in ("The Matrix", "Inception"):
             requests.post(

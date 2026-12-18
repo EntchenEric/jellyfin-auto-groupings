@@ -170,3 +170,61 @@ def test_lookup_provider_id_handles_case_and_aliases():
     assert sync._lookup_provider_id({"mal": "16498"}, "MyAnimeList") == "16498"
     assert sync._lookup_provider_id({"MyAnimeList": "16498"}, "mal") == "16498"
     assert sync._lookup_provider_id({"imdb": "tt0133093"}, "Imdb") == "tt0133093"
+
+
+def test_set_subfolder_image_uploads_to_matching_folder_id(tmp_path):
+    cover = tmp_path / "cover.png"
+    cover.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    with (
+        patch.object(jellyfin, "get_library_id", return_value="lib-filme"),
+        patch.object(
+            jellyfin,
+            "_paginate_jellyfin",
+            return_value=iter(
+                [
+                    [
+                        {"Id": "folder-action", "Path": "/groupings/Filme/Action"},
+                        {"Id": "folder-other", "Path": "/groupings/Filme/Drama"},
+                    ]
+                ]
+            ),
+        ),
+        patch.object(jellyfin, "_upload_image") as mock_upload,
+    ):
+        jellyfin.set_subfolder_image(
+            "http://jf",
+            "api-key",
+            "Filme",
+            "/groupings/Filme/Action",
+            str(cover),
+        )
+
+    mock_upload.assert_called_once_with(
+        "http://jf", "api-key", "folder-action", str(cover), timeout=30
+    )
+
+
+def test_auto_set_library_cover_calls_set_subfolder_image_for_nested_group(tmp_path):
+    cover = tmp_path / "cover.jpg"
+    cover.write_bytes(b"\xff\xd8\xffdummy")
+
+    with patch.object(sync, "set_subfolder_image") as mock_sub:
+        sync._auto_set_library_cover(
+            "Filme/Action",
+            str(cover),
+            "http://jf",
+            "api-key",
+            False,
+            True,
+            group_dir="/host/Filme/Action",
+            target_path_in_jellyfin="/groupings",
+        )
+
+    mock_sub.assert_called_once_with(
+        "http://jf",
+        "api-key",
+        "Filme",
+        "/groupings/Filme/Action",
+        str(cover),
+    )

@@ -38,6 +38,7 @@ __all__ = [
     "get_users",
     "remove_from_collection",
     "set_collection_image",
+    "set_subfolder_image",
     "set_virtual_folder_image",
 ]
 
@@ -1038,6 +1039,85 @@ def set_virtual_folder_image(
         logger.exception("Cannot set image: Failed to read image file %r", image_path)
     else:
         logger.info("Successfully updated cover image for library %r", name)
+
+
+def set_subfolder_image(
+    base_url: str,
+    api_key: str,
+    library_name: str,
+    folder_path: str,
+    image_path: str,
+    timeout: int = _DEFAULT_TIMEOUT,
+) -> None:
+    """Set the primary image for a nested subfolder inside a Jellyfin library.
+
+    Looks up the parent library by *library_name*, finds the ``Folder`` item
+    whose ``Path`` matches *folder_path*, and uploads *image_path* as its
+    ``Primary`` image.
+
+    Args:
+        base_url: Jellyfin server base URL.
+        api_key: Jellyfin API key.
+        library_name: Top-level Jellyfin library name (e.g. ``"Filme"``).
+        folder_path: Jellyfin-side path of the subfolder (e.g. ``"/groupings/Filme/Action"``).
+        image_path: Absolute path to the local image file to upload.
+        timeout: HTTP request timeout.
+
+    """
+    try:
+        library_id = get_library_id(base_url, api_key, library_name, timeout=timeout)
+        if not library_id:
+            logger.info(
+                "Cannot set subfolder image: parent library %r not found.",
+                library_name,
+            )
+            return
+        norm_target = folder_path.rstrip("/")
+        folder_id: str | None = None
+        for page in _paginate_jellyfin(
+            base_url,
+            api_key,
+            "Items",
+            {
+                "ParentId": library_id,
+                "Recursive": RECURSIVE_TRUE,
+                "IncludeItemTypes": "Folder",
+                "Fields": "Path",
+            },
+            limit=_PAGE_LIMIT,
+            timeout=timeout,
+        ):
+            for item in page:
+                item_path = item.get("Path")
+                if (
+                    isinstance(item_path, str)
+                    and item_path.rstrip("/") == norm_target
+                    and item.get("Id")
+                ):
+                    folder_id = str(item["Id"])
+                    break
+            if folder_id:
+                break
+        if not folder_id:
+            logger.info(
+                "Cannot set subfolder image: folder %r not yet indexed in library %r",
+                folder_path,
+                library_name,
+            )
+            return
+        _upload_image(base_url, api_key, folder_id, image_path, timeout=timeout)
+    except RuntimeError as exc:
+        logger.info(str(exc))
+    except OSError:
+        logger.exception(
+            "Cannot set subfolder image: Failed to read image file %r", image_path
+        )
+    else:
+        logger.info(
+            "Successfully updated cover image for subfolder %r in library %r",
+            folder_path,
+            library_name,
+        )
 
 
 # ---------------------------------------------------------------------------
