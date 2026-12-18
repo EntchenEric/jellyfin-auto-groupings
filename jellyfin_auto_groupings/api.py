@@ -19,6 +19,7 @@ class JellyfinAPI:
     def _get_headers(self) -> dict[str, str]:
         """Return the auth headers for Jellyfin requests."""
         return {
+            "Authorization": f'MediaBrowser Token="{self.api_key}"',
             "X-Emby-Token": self.api_key,
             "Content-Type": "application/json",
         }

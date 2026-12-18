@@ -130,7 +130,11 @@ def get_headers(api_key):
     Returns:
         Dictionary with authentication headers
     """
-    return {"X-Emby-Token": api_key, "Content-Type": "application/json"}
+    return {
+        "Authorization": f'MediaBrowser Token="{api_key}"',
+        "X-Emby-Token": api_key,
+        "Content-Type": "application/json",
+    }
 
 
 def clean_title(title):

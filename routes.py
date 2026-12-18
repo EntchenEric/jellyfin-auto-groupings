@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import copy
+import hashlib
 import hmac
+import json
 import logging
 import math
 import os
 import shutil
+import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -41,15 +45,18 @@ from _common import DEFAULT_SEARCH_ROOTS as _DEFAULT_SEARCH_ROOTS
 from _common import SOURCE_TYPES as _ALLOWED_PREVIEW_TYPES
 from _common import is_valid_mmdd, normalize_group_relpath
 from config import (
+    CONFIG_DIR,
     _active_env_overrides,
     load_config,
     load_stored_config,
     save_config,
 )
 from jellyfin import (
-    _PAGE_LIMIT,
+    DEFAULT_ITEM_TYPES,
     RECURSIVE_TRUE,
     SORT_MAP,
+    _auth_headers,
+    _get_json_object,
     _paginate_jellyfin,
     delete_virtual_folder,
     fetch_jellyfin_items,
@@ -61,6 +68,7 @@ from sync import (
 )
 from sync import (
     SyncBusyError,
+    _filter_out_virtual_library_items,
     clear_library_cache,
     get_cover_path,
     preview_group,
@@ -1039,6 +1047,7 @@ def update_config() -> ResponseReturnValue:
 
     # Clear any cached Jellyfin data — the server URL or API key may have changed
     clear_library_cache()
+    _clear_metadata_cache()
 
     try:
         update_scheduler_jobs()
@@ -1086,7 +1095,7 @@ def test_server() -> ResponseReturnValue:
     try:
         response = network.get(
             f"{url}/System/Info",
-            headers={"X-Emby-Token": api_key},
+            headers=_auth_headers(api_key),
             timeout=_TEST_SERVER_TIMEOUT,
         )
         if response.status_code == 200:
@@ -1101,6 +1110,138 @@ def test_server() -> ResponseReturnValue:
 # ---------------------------------------------------------------------------
 # Jellyfin metadata
 # ---------------------------------------------------------------------------
+
+
+_METADATA_PAGE_LIMIT: int = 2000
+_METADATA_CACHE_TTL: int = 300
+_METADATA_STALE_TTL: int = 86_400
+_METADATA_CACHE: dict[tuple[str, str], tuple[float, dict[str, list[str]]]] = {}
+_METADATA_REFRESH_LOCK = threading.Lock()
+_METADATA_REFRESHING: set[tuple[str, str]] = set()
+
+
+def _metadata_cache_key_hash(url: str, api_key: str) -> str:
+    return hashlib.sha256(f"{url}\0{api_key}".encode()).hexdigest()[:16]
+
+
+def _metadata_cache_file() -> Path:
+    return Path(CONFIG_DIR) / ".metadata_cache.json"
+
+
+def _read_disk_metadata_cache(
+    url: str,
+    api_key: str,
+) -> tuple[float, dict[str, list[str]]] | None:
+    """Read shared cross-worker metadata cache from disk if it matches *(url, api_key)*."""
+    cache_file = _metadata_cache_file()
+    try:
+        if not cache_file.is_file():
+            return None
+        payload = json.loads(cache_file.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        if payload.get("key") != _metadata_cache_key_hash(url, api_key):
+            return None
+        ts = payload.get("timestamp")
+        metadata = payload.get("metadata")
+        if isinstance(ts, (int, float)) and isinstance(metadata, dict):
+            return float(ts), metadata
+    except (OSError, ValueError):
+        logger.debug("Ignoring unreadable metadata disk cache", exc_info=True)
+    return None
+
+
+def _write_disk_metadata_cache(
+    url: str,
+    api_key: str,
+    metadata: dict[str, list[str]],
+) -> None:
+    """Persist metadata cache atomically so all Gunicorn workers share it."""
+    cache_file = _metadata_cache_file()
+    tmp_file = cache_file.with_suffix(".json.tmp")
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "key": _metadata_cache_key_hash(url, api_key),
+            "timestamp": time.time(),
+            "metadata": metadata,
+        }
+        tmp_file.write_text(json.dumps(payload), encoding="utf-8")
+        tmp_file.replace(cache_file)
+    except OSError:
+        logger.debug("Could not write metadata disk cache", exc_info=True)
+
+
+def _clear_metadata_cache() -> None:
+    """Clear both in-memory and shared disk Jellyfin metadata caches."""
+    _METADATA_CACHE.clear()
+    with contextlib.suppress(OSError):
+        _metadata_cache_file().unlink(missing_ok=True)
+
+
+def _fetch_all_metadata(
+    url: str,
+    api_key: str,
+) -> tuple[dict[str, list[str]], int]:
+    """Fetch genres, studios, actors, and tags from Jellyfin in parallel."""
+    result: dict[str, list[str]] = {}
+    failed = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures: dict[str, Any] = {
+            "genre": pool.submit(_fetch_jellyfin_endpoint, url, api_key, "Genres"),
+            "studio": pool.submit(
+                _fetch_jellyfin_endpoint,
+                url,
+                api_key,
+                "Studios",
+            ),
+            "actor": pool.submit(
+                _fetch_jellyfin_endpoint,
+                url,
+                api_key,
+                "Persons",
+                extra_params={"PersonTypes": "Actor"},
+            ),
+            "tag": pool.submit(_fetch_jellyfin_endpoint, url, api_key, "Tags"),
+        }
+        for key, future in futures.items():
+            try:
+                items = future.result()
+                result[key] = [
+                    item.get("Name", "") for item in items if item.get("Name")
+                ]
+            except (RuntimeError, ValueError):
+                logger.warning(
+                    "Failed to process metadata key %r",
+                    key,
+                    exc_info=True,
+                )
+                result[key] = []
+                failed += 1
+    return result, failed
+
+
+def _refresh_metadata_in_background(url: str, api_key: str) -> None:
+    """Refresh stale metadata in a single background daemon thread."""
+    cache_key = (url, api_key)
+    with _METADATA_REFRESH_LOCK:
+        if cache_key in _METADATA_REFRESHING:
+            return
+        _METADATA_REFRESHING.add(cache_key)
+
+    def _worker() -> None:
+        try:
+            result, failed = _fetch_all_metadata(url, api_key)
+            if failed == 0:
+                _METADATA_CACHE[cache_key] = (time.time(), result)
+                _write_disk_metadata_cache(url, api_key, result)
+        except Exception:
+            logger.debug("Background metadata refresh failed", exc_info=True)
+        finally:
+            with _METADATA_REFRESH_LOCK:
+                _METADATA_REFRESHING.discard(cache_key)
+
+    threading.Thread(target=_worker, daemon=True, name="metadata-refresh").start()
 
 
 def _fetch_jellyfin_endpoint(
@@ -1129,13 +1270,19 @@ def _fetch_jellyfin_endpoint(
 
     """
     items: list[dict[str, Any]] = []
+    params: dict[str, str] = {
+        "EnableImages": "false",
+        "EnableUserData": "false",
+    }
+    if extra_params:
+        params.update(extra_params)
     try:
         for page in _paginate_jellyfin(
             base_url,
             api_key,
             endpoint,
-            extra_params,
-            limit=_PAGE_LIMIT,
+            params,
+            limit=_METADATA_PAGE_LIMIT,
             timeout=timeout,
         ):
             items.extend(page)
@@ -1147,6 +1294,31 @@ def _fetch_jellyfin_endpoint(
                 len(items),
             )
             return items
+        if endpoint == "Tags":
+            # Modern Jellyfin removed/never exposed /Tags (404); tags are
+            # returned under /Items/Filters instead.
+            try:
+                data = _get_json_object(
+                    f"{base_url}/Items/Filters",
+                    headers=_auth_headers(api_key),
+                    params={
+                        "Recursive": RECURSIVE_TRUE,
+                        "IncludeItemTypes": DEFAULT_ITEM_TYPES,
+                    },
+                    timeout=timeout,
+                )
+                raw_tags = data.get("Tags")
+                if isinstance(raw_tags, list):
+                    return [
+                        {"Name": tag}
+                        for tag in raw_tags
+                        if isinstance(tag, str) and tag.strip()
+                    ]
+            except (RuntimeError, requests.RequestException):
+                logger.debug(
+                    "Fallback GET /Items/Filters also failed for Tags",
+                    exc_info=True,
+                )
         logger.exception("Failed to fetch any items from %s", endpoint)
         raise
     except requests.RequestException:
@@ -1166,8 +1338,8 @@ def get_jellyfin_metadata() -> ResponseReturnValue:
     """Return aggregated metadata (genres, studios, tags, actors) from Jellyfin.
 
     Uses Jellyfin's dedicated ``/Genres``, ``/Studios``, ``/Persons``, and
-    ``/Tags`` endpoints fetched in parallel, which is orders of magnitude
-    faster than scanning all items recursively.
+    ``/Items/Filters`` (tags) endpoints fetched in parallel, which is orders
+    of magnitude faster than scanning all items recursively.
 
     Returns:
         JSON with ``status`` and a ``metadata`` object containing ``genre``,
@@ -1177,44 +1349,32 @@ def get_jellyfin_metadata() -> ResponseReturnValue:
     try:
         url, api_key = _get_jellyfin_config()
 
-        result: dict[str, list[str]] = {}
-        failed = 0
+        cache_key = (url, api_key)
+        use_cache = not current_app.config.get("TESTING")
+        if use_cache:
+            now = time.time()
+            cached = _METADATA_CACHE.get(cache_key)
+            if cached is None:
+                disk_cached = _read_disk_metadata_cache(url, api_key)
+                if disk_cached is not None:
+                    cached = disk_cached
+                    _METADATA_CACHE[cache_key] = cached
+            if cached is not None:
+                age = now - cached[0]
+                if age < _METADATA_CACHE_TTL:
+                    return _success("", metadata=cached[1])
+                if age < _METADATA_STALE_TTL:
+                    _refresh_metadata_in_background(url, api_key)
+                    return _success("", metadata=cached[1])
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futures: dict[str, Any] = {
-                "genre": pool.submit(_fetch_jellyfin_endpoint, url, api_key, "Genres"),
-                "studio": pool.submit(
-                    _fetch_jellyfin_endpoint,
-                    url,
-                    api_key,
-                    "Studios",
-                ),
-                "actor": pool.submit(
-                    _fetch_jellyfin_endpoint,
-                    url,
-                    api_key,
-                    "Persons",
-                    extra_params={"PersonTypes": "Actor"},
-                ),
-                "tag": pool.submit(_fetch_jellyfin_endpoint, url, api_key, "Tags"),
-            }
-            for key, future in futures.items():
-                try:
-                    items = future.result()
-                    result[key] = [
-                        item.get("Name", "") for item in items if item.get("Name")
-                    ]
-                except (RuntimeError, ValueError):
-                    logger.warning(
-                        "Failed to process metadata key %r",
-                        key,
-                        exc_info=True,
-                    )
-                    result[key] = []
-                    failed += 1
+        result, failed = _fetch_all_metadata(url, api_key)
 
-        if failed >= len(futures):
+        if failed >= 4:
             return _error("Failed to fetch metadata from Jellyfin", 400)
+
+        if use_cache and failed == 0:
+            _METADATA_CACHE[cache_key] = (time.time(), result)
+            _write_disk_metadata_cache(url, api_key, result)
 
         return _success("", metadata=result)
     except (RuntimeError, OSError) as exc:
@@ -1339,7 +1499,17 @@ def upload_cover() -> ResponseReturnValue:
             return _error("Could not resolve cover storage path", 500)
 
         Path(cover_path).parent.mkdir(parents=True, exist_ok=True)
-        with Path(cover_path).open("wb") as f:
+        # Remove any stale cover files with a different extension for this group
+        # so sync always picks up the newly uploaded cover.
+        cover_file = Path(cover_path)
+        for other_ext in _MIME_TO_EXT.values():
+            if other_ext == ext:
+                continue
+            stale = cover_file.with_suffix(f".{other_ext}")
+            if stale.exists():
+                with contextlib.suppress(OSError):
+                    stale.unlink()
+        with cover_file.open("wb") as f:
             f.write(decoded)
 
         return _success("Cover saved successfully")
@@ -1483,6 +1653,12 @@ def preview_grouping() -> ResponseReturnValue:
 
         if error is not None:
             return _error(error, status_code)
+
+        items = _filter_out_virtual_library_items(
+            items,
+            str(config.get("target_path") or ""),
+            str(config.get("target_path_in_jellyfin") or ""),
+        )
 
         # Return summary count and first few items
         results = [

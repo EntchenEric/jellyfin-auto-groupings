@@ -3,7 +3,7 @@
 import pytest
 import requests
 
-from .conftest import api_get, api_post
+from .conftest import CSRF_HEADERS, api_get, api_post, wait_sync_rate_limit
 
 pytestmark = pytest.mark.e2e
 
@@ -20,6 +20,7 @@ class TestE2ESync:
         requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
         yield
@@ -29,6 +30,7 @@ class TestE2ESync:
         requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
 
@@ -52,11 +54,13 @@ class TestE2ESync:
         resp = requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
         assert resp.status_code == 200
 
         # Run sync
+        wait_sync_rate_limit()
         result = api_post(e2e_session, "/api/sync")
         assert result["status"] == "success"
         assert isinstance(result.get("results"), list)
@@ -82,6 +86,7 @@ class TestE2ESync:
         requests.post(
             f"{e2e_session['app_url']}/api/config",
             json=config,
+            headers=CSRF_HEADERS,
             timeout=10,
         )
 
@@ -92,6 +97,7 @@ class TestE2ESync:
 
     def test_sync_empty_groups(self, e2e_session) -> None:
         """Sync with no groups should succeed gracefully."""
+        wait_sync_rate_limit()
         result = api_post(e2e_session, "/api/sync")
         assert result["status"] == "success"
         assert result.get("results") == []

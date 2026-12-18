@@ -77,13 +77,17 @@ virtual-jellyfin:
 # ── E2E Tests ────────────────────────────────────────────────────────────────
 
 e2e-up:
-	docker compose -f e2e/docker-compose.e2e.yml up -d
+	bash e2e/generate_test_media.sh
+	docker compose -f e2e/docker-compose.e2e.yml up -d --build
 
 e2e-run:
-	python3 -m pytest tests/test_e2e/ -v
+	@KEY=$$(python3 e2e/bootstrap_jellyfin.py --url http://localhost:8096 --media-root /media | awk -F= '/^JELLYFIN_API_KEY=/{print $$2}'); \
+	JELLYFIN_API_KEY="$$KEY" python3 -m pytest tests/test_e2e/ -v -m e2e
 
 e2e-down:
 	docker compose -f e2e/docker-compose.e2e.yml down -v
+
+e2e: e2e-up e2e-run e2e-down
 
 # ── Docker ──────────────────────────────────────────────────────────────────
 
