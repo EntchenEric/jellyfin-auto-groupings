@@ -4,9 +4,16 @@ import { state, sourceOptions, metadataTypes, resolveSourceCategory } from '../c
 import { fetchMetadata, fetchUsers, apiPost } from '../core/api.js';
 import { getEl } from '../core/ui.js';
 
+let _inFlightMetadataPromise = null;
+
 export async function refreshMetadata(onStatus) {
     if (onStatus) onStatus('Fetching genres, actors, studios, and tags...');
-    const result = await fetchMetadata();
+    if (!_inFlightMetadataPromise) {
+        _inFlightMetadataPromise = fetchMetadata().finally(() => {
+            _inFlightMetadataPromise = null;
+        });
+    }
+    const result = await _inFlightMetadataPromise;
     if (result.status === 'success') {
         state.cachedMetadata = result.metadata;
         updateSourceValueUI();

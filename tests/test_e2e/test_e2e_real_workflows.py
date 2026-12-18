@@ -304,8 +304,13 @@ class TestE2ERealWorkflows:
         assert len(col_items) == 5, (
             f"Expected 5 items in collection, got {[i.get('Name') for i in col_items]}"
         )
-        assert scifi_col.get("ImageTags", {}).get("Primary"), (
-            f"Primary cover not set on collection: {scifi_col.get('ImageTags')}"
+        col_images = requests.get(
+            f"{jf_url}/Items/{scifi_col['Id']}/Images",
+            headers=hdrs,
+            timeout=15,
+        ).json()
+        assert any(img.get("ImageType") == "Primary" for img in col_images), (
+            f"Primary cover not set on collection: {col_images}"
         )
 
         # Sync #2 AFTER Jellyfin indexed the virtual libraries -> ZERO feedback loop!
