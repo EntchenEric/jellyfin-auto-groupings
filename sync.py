@@ -99,7 +99,10 @@ _COMPLEX_QUERY_RE = re.compile(
 # a ``year:``-prefixed rule as produced by the complex-query syntax.  Jellyfin
 # only accepts literal years and comma-separated year lists in ``years``, so
 # any other shape was silently returning the whole library.
-_YEAR_LOCAL_MATCH_RE = re.compile(r"^(?:<=|>=|<|>)|^year\s*:", re.IGNORECASE)
+_YEAR_LOCAL_MATCH_RE = re.compile(
+    r"^(?:<=|>=|<|>)|^year\s*:|^\d{4}\s*-\s*\d{4}$", re.IGNORECASE
+)
+_YEAR_RANGE_RE = re.compile(r"^(\d{4})\s*-\s*(\d{4})$")
 
 
 # ``sort_order`` values that mean "keep the order from the external list"
@@ -1386,6 +1389,15 @@ def _match_year(value: Any, rule_value: str) -> bool:
             if prefix == ">":
                 return year > limit
             return year < limit
+
+    range_match = _YEAR_RANGE_RE.match(expr)
+    if range_match:
+        year = _coerce_year_int(value)
+        if year is None:
+            return False
+        low = int(range_match.group(1))
+        high = int(range_match.group(2))
+        return low <= year <= high
 
     # Plain (exact) comparison.  Normalise numeric/string year values (e.g.
     # ``2001.0`` or ``"2001.0"`` from some API responses) so they still match

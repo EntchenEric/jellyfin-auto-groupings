@@ -424,3 +424,12 @@ def test_fetch_items_for_collection_group_preserves_boxset_order():
     assert err is None
     assert code == 200
     assert [i["Name"] for i in items] == ["Captain America", "Captain Marvel"]
+
+
+def test_match_year_supports_decade_range():
+    assert sync._year_value_needs_local_match("year", "1980-1989") is True
+    assert sync._match_year(1985, "1980-1989") is True
+    assert sync._match_year(1980, "1980-1989") is True
+    assert sync._match_year(1989, "1980-1989") is True
+    assert sync._match_year(1979, "1980-1989") is False
+    assert sync._match_year(1990, "1980-1989") is False
