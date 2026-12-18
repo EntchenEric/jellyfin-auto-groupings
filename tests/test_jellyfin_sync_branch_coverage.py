@@ -704,7 +704,9 @@ def test_create_group_symlinks_skips_bad_paths(tmp_path):
 
 
 def test_auto_create_library_skips_nested_and_respects_existing():
+    """Nested group 'A/B' creates parent root library 'A' once and skips duplicates."""
     result = {"group": "A/B", "links": 3}
+    existing = ["Other"]
     with patch.object(sync, "add_virtual_folder") as add:
         sync._auto_create_library(
             result,
@@ -715,10 +717,26 @@ def test_auto_create_library_skips_nested_and_respects_existing():
             False,
             True,
             3,
-            ["Other"],
+            existing,
             "/library",
         )
-    add.assert_not_called()
+        # Second sibling under 'A/' must not recreate 'A'
+        sync._auto_create_library(
+            {"group": "A/C", "links": 2},
+            "A/C",
+            "/library/A/C",
+            "http://jf",
+            "k",
+            False,
+            True,
+            2,
+            existing,
+            "/library",
+        )
+    add.assert_called_once_with(
+        "http://jf", "k", "A", ["/library/A"], collection_type="mixed"
+    )
+    assert "A" in existing
     assert "library_error" not in result
 
 

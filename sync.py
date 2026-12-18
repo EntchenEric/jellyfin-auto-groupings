@@ -2089,49 +2089,57 @@ def _auto_create_library(
         The updated result dict.
 
     """
-    # Nested groups ("Anime/Action") are meant to be browsed as folders inside
-    # a single library the user points at the tree root, so auto-creating one
-    # Jellyfin library per sub-folder would defeat the purpose.
+    # Nested groups ("Filme/Action", "Filme/Keanu Reeves") are browsed as
+    # sub-folders inside a single parent Jellyfin library ("Filme"). Auto-create
+    # that parent root library once instead of one library per sub-folder.
     relpath = normalize_group_relpath(group_name)
     is_nested = relpath is not None and "/" in relpath
-    if is_nested:
-        logger.info(
-            "Skipping library auto-creation for nested grouping %r "
-            "(point one library at the tree root instead)",
-            group_name,
-        )
-
-    if (
-        not dry_run
-        and auto_create_libraries
-        and not is_nested
-        and links_created > 0
-        and existing_libraries is not None
-        and group_name not in existing_libraries
-    ):
-        logger.info("Creating Jellyfin library for grouping: %r", group_name)
+    if is_nested and relpath is not None:
+        parts = relpath.split("/")
+        library_name = parts[0]
+        if target_path_in_jellyfin:
+            lib_path = str(Path(target_path_in_jellyfin) / library_name)
+        else:
+            parent = Path(group_dir)
+            for _ in range(len(parts) - 1):
+                parent = parent.parent
+            lib_path = str(parent)
+    else:
+        library_name = group_name
         lib_path = (
             str(Path(target_path_in_jellyfin) / group_name)
             if target_path_in_jellyfin
             else group_dir
         )
 
+    if (
+        not dry_run
+        and auto_create_libraries
+        and links_created > 0
+        and existing_libraries is not None
+        and library_name not in existing_libraries
+    ):
+        logger.info(
+            "Creating Jellyfin library %r for grouping %r",
+            library_name,
+            group_name,
+        )
         try:
             add_virtual_folder(
                 url,
                 api_key,
-                group_name,
+                library_name,
                 [lib_path],
                 collection_type="mixed",
             )
             logger.info(
                 "Successfully created library %r with path %r",
-                group_name,
+                library_name,
                 lib_path,
             )
-            existing_libraries.append(group_name)
+            existing_libraries.append(library_name)
         except (RuntimeError, OSError) as exc:
-            logger.exception("Failed to create Jellyfin library %r", group_name)
+            logger.exception("Failed to create Jellyfin library %r", library_name)
             result["library_error"] = str(exc)
     return result
 
@@ -2155,6 +2163,12 @@ def _auto_set_library_cover(
         auto_set_library_covers: Whether auto-setting is enabled.
 
     """
+    relpath = normalize_group_relpath(group_name)
+    if relpath is not None and "/" in relpath:
+        # Nested groups have their poster.<ext> copied directly into their
+        # sub-folder so Jellyfin picks it up as the folder image inside the
+        # parent library; they are not separate top-level libraries.
+        return
     if (
         not dry_run
         and auto_set_library_covers
