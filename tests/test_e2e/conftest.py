@@ -115,10 +115,22 @@ def e2e_session(e2e_app_url, e2e_jellyfin_url, e2e_api_key):
     }
 
 
-def api_post(session, path, data=None):
+_LAST_SYNC_AT: float = 0.0
+
+
+def wait_sync_rate_limit(min_interval: float = 5.5) -> None:
+    """Sleep if needed so consecutive /api/sync calls do not hit the 5s rate limit."""
+    global _LAST_SYNC_AT
+    elapsed = time.monotonic() - _LAST_SYNC_AT
+    if _LAST_SYNC_AT and elapsed < min_interval:
+        time.sleep(min_interval - elapsed)
+    _LAST_SYNC_AT = time.monotonic()
+
+
+def api_post(session, path, data=None, *, timeout: int = 30):
     """POST to the app API."""
     url = f"{session['app_url']}{path}"
-    resp = requests.post(url, json=data or {}, headers=CSRF_HEADERS, timeout=10)
+    resp = requests.post(url, json=data or {}, headers=CSRF_HEADERS, timeout=timeout)
     return resp.json()
 
 

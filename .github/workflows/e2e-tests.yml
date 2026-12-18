@@ -11,6 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        jellyfin-image:
+          - jellyfin/jellyfin:latest
+          - jellyfin/jellyfin:10.10.6
     steps:
     # actions/checkout@v6 → pinned to commit SHA for supply-chain security
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
@@ -35,18 +41,20 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements-dev.txt
+        pip install -r requirements-dev.txt playwright
+        python -m playwright install --with-deps chromium
         sudo apt-get update && sudo apt-get install -y ffmpeg
 
     - name: Generate test media
       run: |
         bash e2e/generate_test_media.sh
 
-    - name: Start E2E services
+    - name: Start E2E services (${{ matrix.jellyfin-image }})
+      env:
+        JELLYFIN_IMAGE: ${{ matrix.jellyfin-image }}
       run: |
-        docker compose -f e2e/docker-compose.e2e.yml up -d
+        docker compose -f e2e/docker-compose.e2e.yml up -d --build
         echo "Waiting for services to be healthy..."
-        # Wait for Jellyfin health check
         JELLYFIN_READY=false
         for i in $(seq 1 60); do
           if curl -sf http://localhost:8096/health > /dev/null 2>&1; then
@@ -60,7 +68,6 @@ jobs:
           echo "Jellyfin failed to become healthy"
           exit 1
         fi
-        # Wait for app health check
         APP_READY=false
         for i in $(seq 1 30); do
           if curl -sf http://localhost:5005/api/health > /dev/null 2>&1; then
@@ -75,20 +82,29 @@ jobs:
           exit 1
         fi
 
-    - name: Run E2E tests
+    - name: Bootstrap Jellyfin (wizard, API key, libraries, media scan)
+      run: |
+        python3 e2e/bootstrap_jellyfin.py --url http://localhost:8096 --media-root /media --github-env
+
+    - name: Run E2E tests (backend, real Jellyfin, CLI, Playwright UI)
       env:
         E2E_APP_URL: http://localhost:5005
         E2E_JELLYFIN_URL: http://localhost:8096
-        JELLYFIN_API_KEY: ${{ secrets.JELLYFIN_API_KEY || '' }}
+        E2E_JELLYFIN_URL_INTERNAL: http://jellyfin:8096
+        E2E_TARGET_PATH: /output
+        E2E_MEDIA_PATH: /media
       run: |
-        export PYTHONPATH=$PYTHONPATH:.
-        pytest tests/test_e2e/ -v --tb=short -m e2e 2>&1 || \
-          pytest tests/test_e2e/ -v --tb=short -m e2e 2>&1
+        if [ -z "${JELLYFIN_API_KEY:-}" ]; then
+          echo "ERROR: JELLYFIN_API_KEY was not exported by bootstrap_jellyfin.py"
+          exit 1
+        fi
+        export PYTHONPATH="${PYTHONPATH:-}:."
+        pytest tests/test_e2e/ -v --tb=short -m e2e
 
     - name: Collect E2E logs
       if: always()
       run: |
-        docker compose -f e2e/docker-compose.e2e.yml logs --tail=50 2>&1 || true
+        docker compose -f e2e/docker-compose.e2e.yml logs --tail=100 2>&1 || true
 
     - name: Stop E2E services
       if: always()
