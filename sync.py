@@ -2388,6 +2388,110 @@ def _clear_group_directory(group_dir: Path) -> None:
             entry.unlink()
 
 
+def _copy_cover_to_directory(source_cover: str, dest_dir: Path) -> None:
+    """Copy *source_cover* into *dest_dir* as both ``poster.<ext>`` and ``folder.<ext>``.
+
+    Removes stale cover files with other extensions so Jellyfin never picks up
+    an older format.
+    """
+    cover_ext = (Path(source_cover).suffix or ".jpg").lower()
+    for base in ("poster", "folder"):
+        for ext in _COVER_EXTENSIONS:
+            if f".{ext}" == cover_ext:
+                continue
+            stale = dest_dir / f"{base}.{ext}"
+            if stale.is_file():
+                with contextlib.suppress(OSError):
+                    stale.unlink()
+        poster_dest = dest_dir / f"{base}{cover_ext}"
+        try:
+            shutil.copy2(source_cover, poster_dest)
+            logger.info(
+                "Copied cover image from %s to %s",
+                source_cover,
+                poster_dest,
+            )
+        except OSError:
+            logger.exception("Failed to copy cover image to %s", poster_dest)
+
+
+def _collect_ancestor_categories(
+    groups: list[dict[str, Any]],
+    group_names: list[str] | None = None,
+) -> list[str]:
+    """Return unique parent/intermediate category paths for nested groups.
+
+    For example, a group named ``"Genres/Filme/Action"`` yields
+    ``["Genres", "Genres/Filme"]`` (sorted top-down by depth then name).
+    Paths that are themselves configured as a group are excluded because
+    :func:`_process_group` already handles them.
+    """
+    configured_paths: set[str] = set()
+    ancestors: set[str] = set()
+
+    for group in groups:
+        if not isinstance(group, dict) or group.get("create_as_collection"):
+            continue
+        name = _group_display_name(group)
+        if not name:
+            continue
+        relpath = normalize_group_relpath(name)
+        if not relpath:
+            continue
+        configured_paths.add(relpath)
+        if group_names is not None and name not in group_names:
+            continue
+        parts = relpath.split("/")
+        for depth in range(1, len(parts)):
+            ancestors.add("/".join(parts[:depth]))
+
+    return sorted(
+        ancestors - configured_paths,
+        key=lambda p: (p.count("/"), p),
+    )
+
+
+def _sync_ancestor_category_covers(
+    groups: list[dict[str, Any]],
+    target_base: str,
+    target_path_in_jellyfin: str,
+    url: str,
+    api_key: str,
+    *,
+    dry_run: bool,
+    auto_set_library_covers: bool,
+    group_names: list[str] | None = None,
+) -> None:
+    """Apply saved covers to parent libraries and intermediate category folders.
+
+    Copies ``poster.<ext>`` / ``folder.<ext>`` into each existing ancestor
+    directory and, when *auto_set_library_covers* is enabled, uploads the cover
+    to Jellyfin via :func:`_auto_set_library_cover`.
+    """
+    if dry_run:
+        return
+
+    for ancestor in _collect_ancestor_categories(groups, group_names=group_names):
+        source_cover = get_cover_path(ancestor, target_base)
+        if not source_cover or not Path(source_cover).exists():
+            continue
+
+        ancestor_dir = Path(target_base).joinpath(*ancestor.split("/"))
+        if ancestor_dir.is_dir():
+            _copy_cover_to_directory(source_cover, ancestor_dir)
+
+        _auto_set_library_cover(
+            ancestor,
+            source_cover,
+            url,
+            api_key,
+            dry_run=False,
+            auto_set_library_covers=auto_set_library_covers,
+            group_dir=str(ancestor_dir),
+            target_path_in_jellyfin=target_path_in_jellyfin,
+        )
+
+
 def _prepare_group_directory(
     group_dir: str,
     group_name: str,
@@ -2426,18 +2530,7 @@ def _prepare_group_directory(
         Path(group_dir).mkdir(parents=True, exist_ok=True)
 
         if source_cover:
-            cover_ext = Path(source_cover).suffix or ".jpg"
-            for dest_name in (f"poster{cover_ext}", f"folder{cover_ext}"):
-                poster_dest = str(Path(group_dir) / dest_name)
-                try:
-                    shutil.copy2(source_cover, poster_dest)
-                    logger.info(
-                        "Copied cover image from %s to %s",
-                        source_cover,
-                        poster_dest,
-                    )
-                except OSError:
-                    logger.exception("Failed to copy cover image to %s", poster_dest)
+            _copy_cover_to_directory(source_cover, Path(group_dir))
 
     return source_cover
 
@@ -3430,6 +3523,17 @@ def _run_sync_unlocked(
             anilist_api_url=anilist_api_url,
         )
         results.append(result)
+
+    _sync_ancestor_category_covers(
+        groups,
+        target_base,
+        target_path_in_jellyfin,
+        url,
+        api_key,
+        dry_run=dry_run,
+        auto_set_library_covers=auto_set_library_covers,
+        group_names=group_names,
+    )
 
     return results
 

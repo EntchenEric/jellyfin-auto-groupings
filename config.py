@@ -77,6 +77,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mal_client_id": "",
     "anilist_api_url": "",
     "groups": [],
+    "category_covers": {},
     "scheduler": {
         "global_enabled": False,
         "global_schedule": "0 0 * * *",

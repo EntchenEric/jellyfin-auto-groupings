@@ -228,3 +228,80 @@ def test_auto_set_library_cover_calls_set_subfolder_image_for_nested_group(tmp_p
         "/groupings/Filme/Action",
         str(cover),
     )
+
+
+def test_collect_ancestor_categories_three_levels():
+    groups = [
+        {"name": "Genres/Filme/Action"},
+        {"name": "Genres/Filme/Sci-Fi"},
+        {"name": "TopLevel"},
+        {"name": "CollectionParent/Child", "create_as_collection": True},
+    ]
+    assert sync._collect_ancestor_categories(groups) == [
+        "Genres",
+        "Genres/Filme",
+    ]
+
+
+def test_sync_ancestor_category_covers_copies_files_and_calls_jellyfin_api(tmp_path):
+    target_base = tmp_path / "groupings"
+    (target_base / "Genres" / "Filme" / "Action").mkdir(parents=True)
+    covers_dir = target_base / ".covers"
+    covers_dir.mkdir(parents=True)
+
+    root_hash = sync.hashlib.md5(b"Genres", usedforsecurity=False).hexdigest()
+    mid_hash = sync.hashlib.md5(b"Genres/Filme", usedforsecurity=False).hexdigest()
+    root_cover = covers_dir / f"{root_hash}.jpg"
+    mid_cover = covers_dir / f"{mid_hash}.png"
+    root_cover.write_bytes(b"\xff\xd8\xffroot")
+    mid_cover.write_bytes(b"\x89PNG\r\n\x1a\nmid")
+
+    groups = [{"name": "Genres/Filme/Action"}]
+
+    with (
+        patch.object(sync, "set_virtual_folder_image") as mock_vf,
+        patch.object(sync, "set_subfolder_image") as mock_sub,
+    ):
+        sync._sync_ancestor_category_covers(
+            groups,
+            str(target_base),
+            "/jf/groupings",
+            "http://jf",
+            "api-key",
+            dry_run=False,
+            auto_set_library_covers=True,
+        )
+
+    assert (target_base / "Genres" / "poster.jpg").read_bytes() == b"\xff\xd8\xffroot"
+    assert (target_base / "Genres" / "folder.jpg").read_bytes() == b"\xff\xd8\xffroot"
+    assert (target_base / "Genres" / "Filme" / "poster.png").read_bytes() == (
+        b"\x89PNG\r\n\x1a\nmid"
+    )
+    assert (target_base / "Genres" / "Filme" / "folder.png").read_bytes() == (
+        b"\x89PNG\r\n\x1a\nmid"
+    )
+
+    mock_vf.assert_called_once_with("http://jf", "api-key", "Genres", str(root_cover))
+    mock_sub.assert_called_once_with(
+        "http://jf",
+        "api-key",
+        "Genres",
+        "/jf/groupings/Genres/Filme",
+        str(mid_cover),
+    )
+
+
+def test_config_validation_accepts_and_validates_category_covers():
+    import routes
+
+    valid_cfg = {
+        "category_covers": {
+            "Genres": {"cover_text": "Genres", "cover_theme": "modern-dark"},
+            "Genres/Filme": {"cover_text": "Filme", "cover_theme": "cyberpunk"},
+        },
+    }
+    assert routes._validate_config_types(valid_cfg) == []
+
+    invalid_cfg = {"category_covers": ["not", "an", "object"]}
+    errors = routes._validate_config_types(invalid_cfg)
+    assert any("category_covers" in e for e in errors)

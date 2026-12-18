@@ -4,7 +4,11 @@ import { state, sourceOptions, sortLabels, resolveSourceCategory } from '../core
 import { saveConfig, apiPost } from '../core/api.js';
 import { showToast, getEl, showErrorDialog, showConfirmDialog } from '../core/ui.js';
 import { updateSourceTypeOptions, updateSourceValueUI, getFilterValue } from './metadata.js';
-import { openCoverGenerator } from './cover-generator.js';
+import {
+    openCoverGenerator,
+    openCoverGeneratorForCategory,
+    getAncestorCategories,
+} from './cover-generator.js';
 
 let _searchFilter = '';
 
@@ -160,6 +164,57 @@ export function renderGroups() {
         emptyMsg.style.cssText = 'color: var(--text-secondary); text-align: center; font-style: italic; margin-top: 2rem;';
         emptyMsg.textContent = `No groups match "${_searchFilter}".`;
         groupsList.appendChild(emptyMsg);
+    }
+
+    const ancestorPaths = getAncestorCategories(currentGroups()).filter(
+        (path) => !filter || path.toLowerCase().includes(filter),
+    );
+    if (ancestorPaths.length > 0) {
+        const section = document.createElement('div');
+        section.className = 'parent-covers-section';
+
+        const header = document.createElement('div');
+        header.className = 'parent-covers-header';
+        const title = document.createElement('h4');
+        title.className = 'parent-covers-title';
+        title.textContent = 'Parent Category Covers';
+        const desc = document.createElement('p');
+        desc.className = 'parent-covers-desc';
+        desc.textContent = 'Set custom covers for top-level libraries and intermediate folders created by nested groupings.';
+        header.appendChild(title);
+        header.appendChild(desc);
+        section.appendChild(header);
+
+        const list = document.createElement('div');
+        list.className = 'parent-covers-list';
+
+        ancestorPaths.forEach((ancestorPath) => {
+            const item = document.createElement('div');
+            item.className = 'parent-cover-item';
+
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'parent-cover-name';
+            nameSpan.textContent = ancestorPath;
+            item.appendChild(nameSpan);
+
+            const badge = document.createElement('span');
+            badge.className = 'badge badge-sort';
+            badge.textContent = ancestorPath.includes('/') ? 'Subcategory' : 'Library';
+            item.appendChild(badge);
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'secondary-btn parent-cover-btn';
+            btn.title = `Set cover for ${ancestorPath}`;
+            btn.textContent = 'Cover';
+            btn.onclick = () => openCoverGeneratorForCategory(ancestorPath);
+            item.appendChild(btn);
+
+            list.appendChild(item);
+        });
+
+        section.appendChild(list);
+        groupsList.appendChild(section);
     }
 
     updateGroupCount(visibleCount);
