@@ -2234,6 +2234,148 @@ def _create_or_preview_link(
         return True
 
 
+_VIDEO_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".mkv",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".m4v",
+        ".wmv",
+        ".ts",
+        ".m2ts",
+        ".webm",
+        ".flv",
+        ".iso",
+        ".strm",
+    }
+)
+
+_COMPANION_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".nfo",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".gif",
+        ".tbn",
+        ".srt",
+        ".ass",
+        ".ssa",
+        ".sub",
+        ".idx",
+        ".vtt",
+    }
+)
+
+_MOVIE_EXTRA_SUBDIRS: frozenset[str] = frozenset(
+    {
+        "extras",
+        "extra",
+        "trailers",
+        "trailer",
+        "behind the scenes",
+        "deleted scenes",
+        "featurettes",
+        "interviews",
+        "scenes",
+        "samples",
+        "shorts",
+        "specials",
+        "subs",
+        "subtitles",
+        ".trickplay",
+        ".actors",
+        "extrafanart",
+        "extrathumbs",
+        "theme-music",
+        "backdrops",
+    }
+)
+
+_YEAR_IN_PARENS_RE = re.compile(r"\(\d{4}\)")
+
+
+def _resolve_movie_folder_target(
+    item: dict[str, Any],
+    source_path: str,
+    host_path: str,
+    jellyfin_root: str,
+    host_root: str,
+) -> tuple[str, str, bool]:
+    """Promote a Movie's file path to its dedicated folder when safe.
+
+    When a movie lives in its own folder alongside local artwork (``folder.jpg``,
+    ``poster.jpg``, ``backdrop.jpg``, ``logo.png``), ``.nfo`` metadata, or
+    subtitles, symlinking the folder instead of only the ``.mkv`` file lets
+    Jellyfin immediately load local covers and parse the clean folder name
+    (e.g. ``Aquaman (2018)``) instead of raw scene filenames.
+
+    Falls back to the individual file whenever the parent directory looks like
+    a shared flat movies folder or library root.
+
+    Returns:
+        ``(resolved_source_path, resolved_host_path, is_dir)``.
+    """
+    host_p = Path(host_path)
+    if item.get("Type") != "Movie" or not host_p.is_file():
+        return source_path, host_path, host_p.is_dir()
+
+    parent_host = host_p.parent
+    parent_source = Path(source_path).parent
+    if parent_host == host_p or parent_source == Path(source_path):
+        return source_path, host_path, False
+
+    # Never symlink the configured media root itself.
+    if host_root:
+        try:
+            if parent_host.resolve() == Path(host_root).resolve():
+                return source_path, host_path, False
+        except OSError:
+            pass
+    if jellyfin_root and str(parent_source).rstrip("/") == jellyfin_root.rstrip("/"):
+        return source_path, host_path, False
+
+    try:
+        entries = list(parent_host.iterdir())
+    except OSError:
+        return source_path, host_path, False
+
+    video_count = 0
+    has_companion = False
+    for entry in entries:
+        try:
+            if entry.is_dir():
+                if (
+                    entry.name.lower() not in _MOVIE_EXTRA_SUBDIRS
+                    and not entry.name.endswith(".trickplay")
+                ):
+                    # Contains unrelated subdirectories (likely a library root)
+                    return source_path, host_path, False
+            elif entry.is_file():
+                ext = entry.suffix.lower()
+                if ext in _VIDEO_EXTENSIONS:
+                    video_count += 1
+                    if video_count > 2:
+                        # Multiple distinct movies in a flat folder
+                        return source_path, host_path, False
+                elif ext in _COMPANION_EXTENSIONS:
+                    has_companion = True
+        except OSError:
+            continue
+
+    # Promote when it's clearly a dedicated movie folder:
+    # - 1 or 2 video files (e.g. multi-version) with local artwork/NFO/subtitles, OR
+    # - 1 video file inside a "<Title> (YYYY)" folder.
+    if has_companion or (
+        video_count == 1 and bool(_YEAR_IN_PARENS_RE.search(parent_host.name))
+    ):
+        return str(parent_source), str(parent_host), True
+
+    return source_path, host_path, False
+
+
 def _create_group_symlinks(
     items: list[dict[str, Any]],
     group_dir: str,
@@ -2270,6 +2412,9 @@ def _create_group_symlinks(
     # named "Movie (2000).mkv" in different folders) do not silently drop
     # the second one — it gets a numeric suffix instead.
     used_dest_names: set[str] = set()
+    # Track symlink targets already linked this run so multi-version movies
+    # sharing one dedicated folder only create a single folder symlink.
+    seen_targets: set[str] = set()
     if not dry_run:
         # Seed with names already present on disk so a generated suffix can
         # never collide with a pre-existing file (e.g. a leftover from a
@@ -2300,13 +2445,28 @@ def _create_group_symlinks(
             logger.info("Skipping (path not found on host): %s", host_path)
             continue
 
-        file_name: str = Path(host_path).name
+        symlink_target, resolved_host, is_dir = _resolve_movie_folder_target(
+            item,
+            source_path,
+            host_path,
+            jellyfin_root,
+            host_root,
+        )
+        if symlink_target in seen_targets:
+            continue
+        seen_targets.add(symlink_target)
+
+        file_name: str = Path(resolved_host).name
         if use_prefix:
             file_name = f"{str(idx).zfill(width)} - {file_name}"
 
         # Disambiguate collisions with an already-claimed destination name.
-        base_name = Path(file_name).stem
-        ext = Path(file_name).suffix
+        if is_dir:
+            base_name = file_name
+            ext = ""
+        else:
+            base_name = Path(file_name).stem
+            ext = Path(file_name).suffix
         candidate = file_name
         suffix = 2
         while candidate in used_dest_names:
@@ -2316,11 +2476,6 @@ def _create_group_symlinks(
         used_dest_names.add(file_name)
 
         dest_path: str = str(Path(group_dir) / file_name)
-        # Point the symlink at Jellyfin's own path (source_path) so Jellyfin
-        # can always resolve it inside its container/host, even when this app
-        # mounts the same media at a different media_path_on_host prefix.
-        # When both prefixes match (or are unset), source_path == host_path.
-        symlink_target = source_path
         if _create_or_preview_link(
             item,
             symlink_target,
