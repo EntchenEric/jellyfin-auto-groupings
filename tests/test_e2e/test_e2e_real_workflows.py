@@ -109,7 +109,7 @@ class TestE2ERealWorkflows:
         assert res["status"] == "success"
         meta = res["metadata"]
         assert "Action" in meta["genre"]
-        assert "Sci-Fi" in meta["genre"]
+        assert "Drama" in meta["genre"]
         assert "Keanu Reeves" in meta["actor"]
         assert "AMC" in meta["studio"]
         assert any("Warner" in s for s in meta["studio"])

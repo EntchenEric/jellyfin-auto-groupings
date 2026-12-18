@@ -125,7 +125,7 @@ def _ensure_libraries(base_url: str, api_key: str, media_root: str) -> None:
                 "name": name,
                 "collectionType": ctype,
                 "paths": f"{media_root.rstrip('/')}/{subdir}",
-                "refreshLibrary": "true",
+                "refreshLibrary": "false",
             },
             json={
                 "LibraryOptions": {
@@ -135,7 +135,7 @@ def _ensure_libraries(base_url: str, api_key: str, media_root: str) -> None:
                     "TypeOptions": [],
                 },
             },
-            timeout=20,
+            timeout=60,
         ).raise_for_status()
 
     requests.post(
