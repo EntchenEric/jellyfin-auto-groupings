@@ -2886,7 +2886,7 @@ def _fetch_items_for_collection_group(
         return [], "Collection name is required", 400
 
     try:
-        boxsets, _ = fetch_jellyfin_items(
+        boxsets = fetch_jellyfin_items(
             url,
             api_key,
             {
