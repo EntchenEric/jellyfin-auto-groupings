@@ -305,3 +305,96 @@ def test_config_validation_accepts_and_validates_category_covers():
     invalid_cfg = {"category_covers": ["not", "an", "object"]}
     errors = routes._validate_config_types(invalid_cfg)
     assert any("category_covers" in e for e in errors)
+
+
+def test_create_group_symlinks_promotes_dedicated_movie_folder_with_artwork(tmp_path):
+    host_root = tmp_path / "host_movies"
+    aquaman_dir = host_root / "Aquaman (2018)"
+    aquaman_dir.mkdir(parents=True)
+    (aquaman_dir / "Aquaman.2018.German.2160p.mkv").write_bytes(b"video")
+    (aquaman_dir / "folder.jpg").write_bytes(b"\xff\xd8\xffposter")
+    (aquaman_dir / "backdrop.jpg").write_bytes(b"\xff\xd8\xffbackdrop")
+
+    # Multi-version movie in one dedicated folder should produce 1 folder symlink
+    antman_dir = host_root / "Ant-Man (2015)"
+    antman_dir.mkdir(parents=True)
+    (antman_dir / "Ant.Man.2015.1080p.mkv").write_bytes(b"v1")
+    (antman_dir / "Ant-Man.2015.2160p.mkv").write_bytes(b"v2")
+    (antman_dir / "folder.jpg").write_bytes(b"\xff\xd8\xffposter")
+
+    group_dir = tmp_path / "groupings" / "Action"
+    group_dir.mkdir(parents=True)
+
+    items = [
+        {
+            "Id": "1",
+            "Name": "Aquaman",
+            "Type": "Movie",
+            "Path": "/data/movies/Aquaman (2018)/Aquaman.2018.German.2160p.mkv",
+        },
+        {
+            "Id": "2a",
+            "Name": "Ant-Man",
+            "Type": "Movie",
+            "Path": "/data/movies/Ant-Man (2015)/Ant.Man.2015.1080p.mkv",
+        },
+        {
+            "Id": "2b",
+            "Name": "Ant-Man",
+            "Type": "Movie",
+            "Path": "/data/movies/Ant-Man (2015)/Ant-Man.2015.2160p.mkv",
+        },
+    ]
+
+    links_created, _ = sync._create_group_symlinks(
+        items,
+        str(group_dir),
+        "Action",
+        jellyfin_root="/data/movies",
+        host_root=str(host_root),
+        sort_order="",
+        dry_run=False,
+    )
+
+    assert links_created == 2
+    assert (group_dir / "Aquaman (2018)").is_symlink()
+    assert str((group_dir / "Aquaman (2018)").readlink()) == (
+        "/data/movies/Aquaman (2018)"
+    )
+    assert (group_dir / "Ant-Man (2015)").is_symlink()
+    assert str((group_dir / "Ant-Man (2015)").readlink()) == (
+        "/data/movies/Ant-Man (2015)"
+    )
+
+
+def test_create_group_symlinks_keeps_file_symlink_for_flat_movie_directory(tmp_path):
+    flat_dir = tmp_path / "flat_movies"
+    flat_dir.mkdir(parents=True)
+    for name in ("MovieA.mkv", "MovieB.mkv", "MovieC.mkv"):
+        (flat_dir / name).write_bytes(b"video")
+
+    group_dir = tmp_path / "groupings" / "Flat"
+    group_dir.mkdir(parents=True)
+
+    items = [
+        {
+            "Id": "1",
+            "Name": "MovieA",
+            "Type": "Movie",
+            "Path": str(flat_dir / "MovieA.mkv"),
+        },
+    ]
+
+    links_created, _ = sync._create_group_symlinks(
+        items,
+        str(group_dir),
+        "Flat",
+        jellyfin_root="",
+        host_root="",
+        sort_order="",
+        dry_run=False,
+    )
+
+    assert links_created == 1
+    assert (group_dir / "MovieA.mkv").is_symlink()
+    assert str((group_dir / "MovieA.mkv").readlink()) == str(flat_dir / "MovieA.mkv")
